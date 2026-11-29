@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ msg.subject }} · Webmail{% endblock %}
+{% block content %}
+<article class="card message">
+  <h2>{{ msg.subject }}</h2>
+  <dl class="headers">
+    <dt>From</dt><dd>{{ msg.sender }}</dd>
+    <dt>To</dt><dd>{{ msg.to }}</dd>
+    <dt>Date</dt><dd>{{ msg.date }}</dd>
+  </dl>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('mail.compose', to=msg.sender, subject='Re: ' ~ msg.subject) }}">Reply</a>
+    <form method="post" action="{{ url_for('mail.delete', name=folder, uid=msg.uid) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn danger">Delete</button>
+    </form>
+  </div>
+  {% if safe_html %}
+    <div class="body html">{{ safe_html|safe }}</div>  {# sanitised server-side with nh3 #}
+  {% else %}
+    <pre class="body">{{ msg.text }}</pre>
+  {% endif %}
+  {% if msg.attachments %}
+  <h3>Attachments</h3>
+  <ul class="attachments">
+    {% for a in msg.attachments %}
+      <li><a href="{{ url_for('mail.attachment', name=folder, uid=msg.uid, index=a.index) }}">{{ a.filename }}</a>
+        <small>({{ a.content_type }}, {{ (a.size / 1024)|round(1) }} KB)</small></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</article>
+{% endblock %}

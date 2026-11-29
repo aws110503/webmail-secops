@@ -1,0 +1,78 @@
+"""Contacts and audit log (SQLAlchemy 2.x, PostgreSQL in prod / SQLite in tests)."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Contact(Base):
+    __tablename__ = "contacts"
+    __table_args__ = (UniqueConstraint("owner", "email", name="uq_owner_email"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner: Mapped[str] = mapped_column(String(255), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    email: Mapped[str] = mapped_column(String(255))
+
+
+class AuditEvent(Base):
+    """Security-relevant events (login, logout, send, delete). Also logged to Loki."""
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                         default=lambda: datetime.now(timezone.utc))
+    username: Mapped[str] = mapped_column(String(255), index=True)
+    action: Mapped[str] = mapped_column(String(50))
+    ip: Mapped[str] = mapped_column(String(64))
+    success: Mapped[bool]
+
+
+class Database:
+    def __init__(self, url: str):
+        kwargs = {"pool_pre_ping": True}
+        if url.startswith("sqlite") and ":memory:" in url:
+            kwargs.update(connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.engine = create_engine(url, **kwargs)
+        self.Session = sessionmaker(self.engine, expire_on_commit=False)
+
+    def create_all(self) -> None:
+        Base.metadata.create_all(self.engine)
+
+    # ----- contacts -----
+    def list_contacts(self, owner: str) -> list[Contact]:
+        with self.Session() as s:
+            return list(s.scalars(select(Contact).where(Contact.owner == owner)
+                                  .order_by(Contact.name)))
+
+    def add_contact(self, owner: str, name: str, email: str) -> None:
+        with self.Session.begin() as s:
+            exists = s.scalar(select(Contact).where(Contact.owner == owner,
+                                                    Contact.email == email))
+            if exists:
+                exists.name = name
+            else:
+                s.add(Contact(owner=owner, name=name, email=email))
+
+    def delete_contact(self, owner: str, contact_id: int) -> None:
+        with self.Session.begin() as s:
+            c = s.get(Contact, contact_id)
+            if c and c.owner == owner:  # ownership check (prevents IDOR)
+                s.delete(c)
+
+    # ----- audit -----
+    def audit(self, username: str, action: str, ip: str, success: bool) -> None:
+        with self.Session.begin() as s:
+            s.add(AuditEvent(username=username, action=action, ip=ip, success=success))
+
+    def ping(self) -> bool:
+        with Session(self.engine) as s:
+            s.execute(select(1))
+        return True

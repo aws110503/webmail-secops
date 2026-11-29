@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Webmail{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+{% if g.username %}
+<header class="topbar">
+  <a class="brand" href="{{ url_for('mail.folder', name='inbox') }}">✉ Webmail</a>
+  <form class="search" method="get" action="{{ url_for('mail.folder', name=folder or 'inbox') }}">
+    <input type="search" name="q" value="{{ q or '' }}" placeholder="Search mail" aria-label="Search mail">
+  </form>
+  <span class="user">{{ g.username }}</span>
+  <form method="post" action="{{ url_for('auth.logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="link">Log out</button>
+  </form>
+</header>
+<div class="layout">
+  <nav class="sidebar">
+    <a class="btn primary" href="{{ url_for('mail.compose') }}">Compose</a>
+    <a href="{{ url_for('mail.folder', name='inbox') }}" {% if folder == 'inbox' %}class="active"{% endif %}>Inbox</a>
+    <a href="{{ url_for('mail.folder', name='sent') }}" {% if folder == 'sent' %}class="active"{% endif %}>Sent</a>
+    <a href="{{ url_for('contacts.contacts') }}">Contacts</a>
+  </nav>
+  <main class="content">
+    {% include "_flash.html" %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
+{% else %}
+<main class="centered">
+  {% include "_flash.html" %}
+  {% block public %}{% endblock %}
+</main>
+{% endif %}
+</body>
+</html>

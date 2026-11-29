@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Contacts · Webmail{% endblock %}
+{% block content %}
+<h2>Contacts</h2>
+<form class="card inline" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input name="name" placeholder="Name" required aria-label="Name">
+  <input name="email" type="email" placeholder="Email" required aria-label="Email">
+  <button class="btn primary">Add</button>
+</form>
+{% if contacts %}
+<table class="messages">
+  <thead><tr><th>Name</th><th>Email</th><th></th></tr></thead>
+  <tbody>
+  {% for c in contacts %}
+    <tr>
+      <td>{{ c.name }}</td>
+      <td><a href="{{ url_for('mail.compose', to=c.email) }}">{{ c.email }}</a></td>
+      <td>
+        <form method="post" action="{{ url_for('contacts.delete_contact', contact_id=c.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="link danger">Remove</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p class="empty">No contacts yet.</p>{% endif %}
+{% endblock %}

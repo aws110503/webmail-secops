@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ folder|capitalize }} · Webmail{% endblock %}
+{% block content %}
+<h2>{{ folder|capitalize }}{% if q %} — results for “{{ q }}”{% endif %}</h2>
+{% if messages %}
+<table class="messages">
+  <thead><tr><th>{{ 'To' if folder == 'sent' else 'From' }}</th><th>Subject</th><th>Date</th></tr></thead>
+  <tbody>
+  {% for m in messages %}
+    <tr class="{{ '' if m.seen else 'unread' }}">
+      <td>{{ m.to if folder == 'sent' else m.sender }}</td>
+      <td><a href="{{ url_for('mail.read', name=folder, uid=m.uid) }}">{{ m.subject }}</a></td>
+      <td class="date">{{ m.date }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="empty">No messages.</p>
+{% endif %}
+{% endblock %}
