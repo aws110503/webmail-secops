@@ -108,7 +108,7 @@ Open `http://<vm-ip>:8000` and log in as **alice / alice123** (also bob/bob123, 
 
 ### ✅ Checkpoint
 
-- [ ] `pytest -v`: **20 passed** (with GreenMail running)
+- [ ] `pytest -v`: **all passed** (with GreenMail running)
 - [ ] Login, send, read, attachment and contacts all work in the browser
 - [ ] `/metrics` shows `webmail_logins_total` and `webmail_mails_sent_total`
 
@@ -120,5 +120,6 @@ Open `http://<vm-ip>:8000` and log in as **alice / alice123** (also bob/bob123, 
 | Login says "Mail server unavailable" | `docker compose -f deploy/webmail/docker-compose.dev.yml ps`: GreenMail must be up, ports 3143/3025 |
 | Login loops back to the login page | `SESSION_COOKIE_SECURE=false` is required over plain HTTP (it becomes `true` behind HTTPS in Step 3) |
 | `psycopg.OperationalError` | PostgreSQL container not ready yet; wait 5 s and retry |
+| `UniqueViolation ... pg_type_typname_nsp_index` at startup | Fixed in `app/db.py`: several workers raced to create the tables on a fresh DB; now serialised with a PostgreSQL advisory lock |
 
 **Verification done before delivery:** unit tests (18) pass; the IMAP/SMTP client was tested end to end against a real IMAP server (login, bad password, send with attachment, UTF-8 search, Sent folder, delete); the full app was run under Gunicorn with 3 workers, CSRF on, and metrics aggregated across workers. GreenMail itself couldn't be pulled in my sandbox, so the 2 GreenMail tests will run for the first time on your VM.

@@ -9,6 +9,7 @@ graceful_timeout = 20
 accesslog = None          # access logs are produced by the app (JSON) and Nginx
 errorlog = "-"
 forwarded_allow_ips = "*"  # behind Nginx on the private Docker network
+control_socket_disable = True  # Gunicorn 27 admin socket: unused, and the container FS is read-only
 
 
 def on_starting(server):

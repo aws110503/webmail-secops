@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
+
+
+_SCHEMA_LOCK_ID = 7_340_001  # arbitrary constant shared by all workers
 
 
 class Base(DeclarativeBase):
@@ -44,7 +47,15 @@ class Database:
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
 
     def create_all(self) -> None:
-        Base.metadata.create_all(self.engine)
+        """Create tables once, even when several Gunicorn workers start at the same time.
+
+        On PostgreSQL a transaction-level advisory lock serialises the workers:
+        the first creates the tables, the others wait, then see they exist.
+        """
+        with self.engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _SCHEMA_LOCK_ID})
+            Base.metadata.create_all(conn)
 
     # ----- contacts -----
     def list_contacts(self, owner: str) -> list[Contact]:

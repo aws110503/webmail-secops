@@ -21,6 +21,11 @@ def create_app(config_class: type[Config] = Config) -> Flask:
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("SECRET_KEY environment variable is required")
 
+    if app.config.get("TRUST_PROXY"):
+        # request.scheme / remote_addr come from Nginx's X-Forwarded-* headers
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0)
+
     setup_logging(app.config["LOG_LEVEL"], app.config["APP_NAME"], app.config["APP_VERSION"])
 
     db = Database(app.config["DATABASE_URL"])

@@ -67,7 +67,9 @@ def add_security_headers(response):
                                 "script-src 'self'; frame-ancestors 'none'; form-action 'self'")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    # same-origin: our own forms get a Referer (required by the CSRF check over HTTPS),
+    # external sites linked from an email never do.
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.endpoint not in ("static", "metrics"):
         response.headers.setdefault("Cache-Control", "no-store")

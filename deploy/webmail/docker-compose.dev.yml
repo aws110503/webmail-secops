@@ -1,5 +1,7 @@
 # Local development dependencies: run the Flask app on your machine against these.
 #   docker compose -f deploy/webmail/docker-compose.dev.yml up -d
+name: webmail-dev
+
 services:
   greenmail:
     image: greenmail/standalone:2.1.8

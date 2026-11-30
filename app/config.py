@@ -16,6 +16,9 @@ class Config:
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
     WTF_CSRF_ENABLED = True
 
+    # Behind a reverse proxy (Nginx): trust ONE hop of X-Forwarded-For/-Proto
+    TRUST_PROXY = _bool("TRUST_PROXY", False)
+
     # Mail server (GreenMail in test, any IMAP/SMTP server otherwise)
     IMAP_HOST = os.getenv("IMAP_HOST", "localhost")
     IMAP_PORT = int(os.getenv("IMAP_PORT", "3143"))

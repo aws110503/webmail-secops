@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# Nginx reverse proxy for the webmail.
+# Rendered at container start by the official image (envsubst):
+# only ${HTTPS_PORT} and ${LOGIN_RATE_LIMIT} are substituted; nginx variables
+# such as $host are left untouched.
+# ---------------------------------------------------------------------------
+
+server_tokens off;
+
+# JSON access log -> collected by Grafana Alloy -> Loki (Step 4).
+# Declared inside each server block: a server-level access_log REPLACES the
+# image's default text log (http-level directives would add a second log line).
+log_format json_combined escape=json
+  '{"ts":"$time_iso8601","source":"nginx","remote_addr":"$remote_addr",'
+  '"method":"$request_method","uri":"$request_uri","status":$status,'
+  '"bytes":$body_bytes_sent,"request_time":$request_time,'
+  '"upstream_time":"$upstream_response_time","request_id":"$request_id",'
+  '"user_agent":"$http_user_agent","referer":"$http_referer"}';
+# Brute-force protection: rate-limit POST /login per client IP.
+# GET requests get an empty key -> never limited.
+map $request_method $login_limit_key {
+  POST    $binary_remote_addr;
+  default "";
+}
+limit_req_zone $login_limit_key zone=login:10m rate=${LOGIN_RATE_LIMIT};
+limit_req_status 429;
+
+upstream webmail_app {
+  server app:8000;
+  keepalive 16;
+}
+
+# ---- HTTP: redirect everything to HTTPS ------------------------------------
+server {
+  listen 80;
+  server_name _;
+  access_log /dev/stdout json_combined;
+  location = /nginx-health { access_log off; return 200 "ok\n"; }
+  location / { return 301 https://$host:${HTTPS_PORT}$request_uri; }
+}
+
+# ---- HTTPS ------------------------------------------------------------------
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name _;
+  access_log /dev/stdout json_combined;
+
+  ssl_certificate     /etc/nginx/certs/webmail.crt;
+  ssl_certificate_key /etc/nginx/certs/webmail.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_prefer_server_ciphers off;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_timeout 1d;
+  ssl_session_tickets off;
+
+  client_max_body_size 11m;          # app accepts 10 MB attachments
+  add_header Strict-Transport-Security "max-age=31536000" always;
+  add_header X-Request-ID $request_id always;
+
+  # Internal endpoints are never exposed to users.
+  # Prometheus scrapes the app directly on the private "monitoring" network.
+  location = /metrics { return 404; }
+
+  location = /login {
+    limit_req zone=login burst=5 nodelay;
+    include /etc/nginx/conf.d/proxy.inc;
+  }
+
+  location /static/ {
+    expires 1h;
+    include /etc/nginx/conf.d/proxy.inc;
+  }
+
+  location / {
+    include /etc/nginx/conf.d/proxy.inc;
+  }
+}
+
+# ---- Internal status page for nginx-prometheus-exporter (Step 4) -----------
+server {
+  listen 8081;
+  access_log off;
+  allow 127.0.0.1;
+  allow 172.16.0.0/12;   # Docker networks
+  deny all;
+  location = /stub_status { stub_status; }
+}

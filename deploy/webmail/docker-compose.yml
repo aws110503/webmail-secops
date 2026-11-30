@@ -1,0 +1,121 @@
+# ---------------------------------------------------------------------------
+# Webmail test/production stack (Block 2 of the architecture).
+#
+#   cd deploy/webmail
+#   cp .env.example .env    # then fill in the secrets
+#   ./nginx/gen-cert.sh
+#   docker compose up -d --build
+#
+# Networks:
+#   frontend   : nginx <-> app
+#   backend    : app <-> postgres / greenmail   (internal: no internet access)
+#   monitoring : shared with the observability stack (Step 4) so Prometheus,
+#                Alloy and the exporters can reach the app and nginx
+# ---------------------------------------------------------------------------
+name: webmail
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  nginx:
+    <<: *hardening
+    image: nginx:stable-alpine
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      HTTPS_PORT: ${HTTPS_PORT:-443}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-10r/m}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      app: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    networks: [frontend, monitoring]
+
+  app:
+    <<: *hardening
+    image: ${WEBMAIL_IMAGE:-webmail:local}
+    build:
+      context: ../..
+      args:
+        APP_VERSION: ${APP_VERSION:-local}
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in deploy/webmail/.env}
+      APP_VERSION: ${APP_VERSION:-local}
+      DEPLOY_ENV: ${DEPLOY_ENV:-test}
+      TRUST_PROXY: "true"
+      SESSION_COOKIE_SECURE: "true"
+      IMAP_HOST: greenmail
+      IMAP_PORT: "3143"
+      SMTP_HOST: greenmail
+      SMTP_PORT: "3025"
+      MAIL_DOMAIN: webmail.local
+      DATABASE_URL: postgresql+psycopg://webmail:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/webmail
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    read_only: true            # immutable container filesystem
+    tmpfs: ["/tmp"]            # Prometheus multiprocess files live here
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 512M }   # makes saturation visible in load tests
+    depends_on:
+      postgres: { condition: service_healthy }
+      greenmail: { condition: service_started }   # app tolerates a slow mail server (readyz shows it)
+    networks: [frontend, backend, monitoring]
+
+  greenmail:
+    <<: *hardening
+    image: greenmail/standalone:2.1.8
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=${MAIL_USERS:-alice:alice123@webmail.local,bob:bob123@webmail.local,carol:carol123@webmail.local}
+        -Dgreenmail.users.login=local_part
+    healthcheck:
+      # bash /dev/tcp: no extra tools needed in the image
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/3143' 2>/dev/null || nc -z 127.0.0.1 3143"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    networks: [backend]
+
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: webmail
+      POSTGRES_USER: webmail
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webmail -d webmail"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+networks:
+  frontend: {}
+  backend:
+    internal: true
+  monitoring:
+    name: monitoring
+
+volumes:
+  pgdata: {}
