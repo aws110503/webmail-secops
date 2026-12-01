@@ -355,21 +355,24 @@ jobs:
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: webmail-image
-      - name: Push the scanned image
+      - name: Push the scanned image (skopeo)
+        # skopeo copies the saved archive straight to the registry. Unlike `docker push`,
+        # it copes with images that contain the same layer twice (distroless does), which
+        # GHCR otherwise rejects with "unknown blob". Same layers, same image ID as scanned.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           TAG="sha-${GITHUB_SHA::7}"
-          gunzip -c webmail-image.tar.gz | docker load
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag webmail:ci "$IMAGE:$TAG"
-          docker tag webmail:ci "$IMAGE:main"
-          docker push "$IMAGE:$TAG"
-          docker push "$IMAGE:main"
-          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
+          command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+          gunzip -c webmail-image.tar.gz > webmail-image.tar
+          skopeo copy --quiet --dest-creds "${GITHUB_ACTOR}:${GH_TOKEN}" --digestfile digest.txt \
+            docker-archive:webmail-image.tar "docker://$IMAGE:$TAG"
+          skopeo copy --quiet --src-creds "${GITHUB_ACTOR}:${GH_TOKEN}" --dest-creds "${GITHUB_ACTOR}:${GH_TOKEN}" \
+            "docker://$IMAGE:$TAG" "docker://$IMAGE:main"
           {
             echo "## 📦 Published"
             echo "- \`$IMAGE:$TAG\`"
-            echo "- digest: \`$DIGEST\`"
+            echo "- \`$IMAGE:main\`"
+            echo "- digest: \`$(cat digest.txt)\`"
           } >> "$GITHUB_STEP_SUMMARY"
