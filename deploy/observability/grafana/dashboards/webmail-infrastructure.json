@@ -474,7 +474,14 @@
             "excludeByName": {
               "Time": true,
               "__name__": true,
-              "environment": true
+              "environment": true,
+              "probe": true,
+              "service": true
+            },
+            "indexByName": {
+              "job": 0,
+              "Value": 1,
+              "instance": 2
             },
             "renameByName": {
               "job": "Target",

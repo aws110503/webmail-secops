@@ -31,6 +31,8 @@ services:
     environment:
       HTTPS_PORT: ${HTTPS_PORT:-443}
       LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-10r/m}
+      SERVER_NAMES: ${SERVER_NAMES:-localhost webmail.local nginx 127.0.0.1}
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
     volumes:
       - ./nginx/templates:/etc/nginx/templates:ro
       - ./nginx/certs:/etc/nginx/certs:ro

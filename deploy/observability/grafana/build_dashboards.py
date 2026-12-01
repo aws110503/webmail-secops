@@ -119,7 +119,9 @@ def up_table(L, title, w=8, h=8):
         "targets": [{"refId": "A", "expr": "up", "instant": True, "range": False,
                      "format": "table"}],
         "transformations": [{"id": "organize", "options": {
-            "excludeByName": {"Time": True, "__name__": True, "environment": True},
+            "excludeByName": {"Time": True, "__name__": True, "environment": True,
+                              "probe": True, "service": True},
+            "indexByName": {"job": 0, "Value": 1, "instance": 2},
             "renameByName": {"job": "Target", "instance": "Address", "Value": "Status"}}}],
         "fieldConfig": {
             "defaults": {"custom": {"align": "auto"}},

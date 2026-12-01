@@ -92,3 +92,30 @@ Send me a screenshot of the **Security scan summary** table, and the Actions run
 | tests: `GreenMail is required ... but not reachable` | The service container failed to start: re-run the job (**Re-run failed jobs**) |
 | Semgrep: `Failed to download configuration` | Temporary semgrep.dev outage: re-run the job |
 | Dependabot opens many PRs | Expected over time; merge them only when CI is green |
+
+---
+
+## 5.1 First run: triage and fixes
+
+The first pipeline run (CI #1) produced **263 findings**. Triage:
+
+| Tool | Findings | Analysis | Action |
+|---|---|---|---|
+| bandit, pip-audit, trivy-fs, gitleaks | 0 | Application code, dependencies and git history are clean | — |
+| semgrep | 28 Medium | **All in configuration files**, none in the application code | **Fixed** (below): 28 → 0 |
+| trivy-image | 235 (0 Critical, 54 High, 96 Medium, 85 Low) | All in Debian packages of `python:3.12-slim` (util-linux, ncurses, openssl, perl, zstd…) plus the `pip` shipped in the image; **no fix available** for any of them | Step 6: risk policy (block only what's fixable or critical) + minimal base image to shrink the attack surface |
+
+### The 28 Semgrep findings and their fixes
+| Rule | # | Risk | Fix |
+|---|---|---|---|
+| `github-actions-mutable-action-tag` | 24 | `uses: actions/checkout@v6` follows a **tag**, and tags can be moved (the 2026 trivy-action attack moved 76 tags to malware) | Every action is pinned to a **full commit SHA** (`@d23441a4… # v6.1.0`), resolved with `git ls-remote`. Dependabot updates SHA pins and keeps the version comment |
+| `nginx…request-host-used` | 3 | The client-controlled `Host` header was used in the redirect and forwarded to the app (Host-header injection, cache poisoning, password-reset poisoning) | Nginx now **accepts only the host names in `SERVER_NAMES`** and rejects everything else with `421`; the redirect uses the fixed `PUBLIC_HOSTNAME`. The one remaining use (forwarding `Host` for the CSRF check) is safe because of the allow-list and carries a documented `# nosemgrep` |
+| `dependabot-missing-cooldown` | 1 | A malicious release would be proposed to us the day it's published | `cooldown: default-days: 7`: new releases are proposed only after 7 days, enough for most compromised packages to be detected and yanked |
+
+Also changed:
+- CI runs on **push to `main`** and on **Pull Requests**, not on every branch push. Each Dependabot update was running twice before.
+- `demo/traffic.sh` prints the HTTP code of failed logins (`429` = Nginx rate limit, `421` = host not allowed…).
+- The *Scrape targets* table on the Infrastructure dashboard shows Target / Status / Address first.
+
+### Lesson for the report
+Security tools also find issues in the **delivery chain itself** (CI workflow, reverse-proxy config, dependency bot), not only in application code. A finding is fixed (preferred), mitigated (allow-list + documented suppression), or accepted with an expiry date (Step 6). It is never ignored without a written reason.

@@ -36,7 +36,17 @@ while (( SECONDS < end )); do
   if (( RANDOM % 6 == 0 )); then            # ~1 in 6: wrong password
     login "$jar" "$user" "wrong-$RANDOM" > /dev/null
   fi
-  [[ "$(login "$jar" "$user" "$pass")" == "302" ]] || { echo "login failed for $user"; sleep 1; continue; }
+  code="$(login "$jar" "$user" "$pass")"
+  if [[ "$code" != "302" ]]; then
+    case "$code" in
+      429) echo "  $user: rate-limited by Nginx (429). Raise LOGIN_RATE_LIMIT in deploy/webmail/.env for traffic tests" ;;
+      401) echo "  $user: wrong credentials (401)" ;;
+      421) echo "  $user: host name not allowed by Nginx (421). Check SERVER_NAMES in deploy/webmail/.env" ;;
+      503) echo "  $user: mail server unavailable (503)" ;;
+      *)   echo "  $user: login failed (HTTP $code)" ;;
+    esac
+    sleep 1; continue
+  fi
 
   "${CURL[@]}" -b "$jar" "${BASE}/mail/inbox" > /dev/null
   "${CURL[@]}" -b "$jar" "${BASE}/mail/sent" > /dev/null

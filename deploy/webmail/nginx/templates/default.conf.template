@@ -1,8 +1,8 @@
 # ---------------------------------------------------------------------------
 # Nginx reverse proxy for the webmail.
 # Rendered at container start by the official image (envsubst):
-# only ${HTTPS_PORT} and ${LOGIN_RATE_LIMIT} are substituted; nginx variables
-# such as $host are left untouched.
+# only ${HTTPS_PORT}, ${LOGIN_RATE_LIMIT}, ${SERVER_NAMES} and ${PUBLIC_HOSTNAME}
+# are substituted; nginx's own runtime variables are left untouched.
 # ---------------------------------------------------------------------------
 
 server_tokens off;
@@ -30,20 +30,34 @@ upstream webmail_app {
   keepalive 16;
 }
 
+# ---- Unknown host names are rejected ----------------------------------------
+# Host-header injection / DNS-rebinding protection: only the names listed in
+# SERVER_NAMES reach the application; anything else gets 421 Misdirected Request.
+server {
+  listen 80 default_server;
+  listen 443 ssl default_server;
+  server_name _;
+  ssl_certificate     /etc/nginx/certs/webmail.crt;
+  ssl_certificate_key /etc/nginx/certs/webmail.key;
+  access_log /dev/stdout json_combined;
+  location = /nginx-health { access_log off; return 200 "ok\n"; }   # container healthcheck
+  location / { return 421; }
+}
+
 # ---- HTTP: redirect everything to HTTPS ------------------------------------
 server {
   listen 80;
-  server_name _;
+  server_name ${SERVER_NAMES};
   access_log /dev/stdout json_combined;
   location = /nginx-health { access_log off; return 200 "ok\n"; }
-  location / { return 301 https://$host:${HTTPS_PORT}$request_uri; }
+  location / { return 301 https://${PUBLIC_HOSTNAME}:${HTTPS_PORT}$request_uri; }
 }
 
 # ---- HTTPS ------------------------------------------------------------------
 server {
   listen 443 ssl;
   http2 on;
-  server_name _;
+  server_name ${SERVER_NAMES};
   access_log /dev/stdout json_combined;
 
   ssl_certificate     /etc/nginx/certs/webmail.crt;

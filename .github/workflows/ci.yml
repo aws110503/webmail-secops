@@ -13,15 +13,16 @@
 # Step 5 = REPORT mode: scanners never fail the build, only failing tests do.
 # Step 6 adds the policy gate (security/policy.yml) that blocks on findings.
 #
-# Supply-chain hygiene: only GitHub-owned actions are used; every scanner is
-# installed at an exact version (PyPI) or run from an exact image tag.
+# Supply-chain hygiene: only GitHub-owned actions, each pinned to a full commit SHA
+# (tags can be moved; SHAs cannot) - Dependabot keeps the SHAs up to date.
+# Every scanner is installed at an exact version (PyPI) or run from an exact image tag.
 # (The March 2026 Trivy incident hijacked floating tags of a third-party action.)
 # ---------------------------------------------------------------------------
 name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]            # feature branches are checked through their Pull Request
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
     branches: [main]
@@ -61,10 +62,10 @@ jobs:
             -Dgreenmail.users.login=local_part
         ports: ["3143:3143", "3025:3025"]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
@@ -94,7 +95,7 @@ jobs:
             echo "## 🧪 Tests & coverage"
             python -m coverage report --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: reports-tests
@@ -110,10 +111,10 @@ jobs:
       contents: read
       security-events: write        # upload SARIF to the GitHub "Security" tab
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install scanners (exact versions)
@@ -134,17 +135,17 @@ jobs:
           bandit -r app -f sarif -o reports/bandit.sarif --exit-zero
       - name: Upload Semgrep SARIF
         if: always() && hashFiles('reports/semgrep.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: reports/semgrep.sarif
           category: semgrep
       - name: Upload Bandit SARIF
         if: always() && hashFiles('reports/bandit.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: reports/bandit.sarif
           category: bandit
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: reports-sast
@@ -160,10 +161,10 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: pip-audit (PyPI advisory database)
@@ -182,11 +183,11 @@ jobs:
             --format sarif --output /reports/trivy-fs.sarif /reports/trivy-fs.json
       - name: Upload Trivy fs SARIF
         if: always() && hashFiles('reports/trivy-fs.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: reports/trivy-fs.sarif
           category: trivy-fs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: reports-sca
@@ -202,7 +203,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0              # FULL history: a secret deleted later is still leaked
           persist-credentials: false
@@ -217,11 +218,11 @@ jobs:
           done
       - name: Upload Gitleaks SARIF
         if: always() && hashFiles('reports/gitleaks.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: reports/gitleaks.sarif
           category: gitleaks
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: reports-secrets
@@ -237,7 +238,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Build image
@@ -254,11 +255,11 @@ jobs:
             --format sarif --output /reports/trivy-image.sarif /reports/trivy-image.json
       - name: Upload Trivy image SARIF
         if: always() && hashFiles('reports/trivy-image.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: reports/trivy-image.sarif
           category: trivy-image
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: reports-image
@@ -272,10 +273,10 @@ jobs:
     needs: [sast, sca, secrets, image]
     if: always()
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: reports-*
           path: reports
@@ -284,7 +285,7 @@ jobs:
         run: |
           python3 security/findings.py reports | tee -a "$GITHUB_STEP_SUMMARY"
           python3 security/findings.py reports --json > reports/findings.json
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: security-findings
           path: reports/findings.json
