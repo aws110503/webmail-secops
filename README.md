@@ -17,7 +17,7 @@ See [`docs/01-architecture.md`](docs/01-architecture.md).
 | 3 | Containerisation (Dockerfile, Nginx HTTPS, hardened compose stack) | ✅ |
 | 4 | Observability stack (Prometheus, exporters, Alloy, Loki, Tempo, Grafana) | ✅ |
 | 5 | CI: tests, SAST, SCA, secrets, image build & scan | ✅ |
-| 6 | Security gate, risk exceptions, security metrics → Grafana | ⏳ |
+| 6 | Security gate, risk exceptions, distroless image, publish to GHCR, branch protection | ✅ |
 | 7 | CD to test VM (self-hosted runner) + DAST with ZAP | ⏳ |
 | 8 | k6 load tests + performance/UX dashboards | ⏳ |
 | 9 | Alerting, anomaly detection, notifications | ⏳ |
