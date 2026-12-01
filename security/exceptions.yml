@@ -1,0 +1,28 @@
+# ---------------------------------------------------------------------------
+# Risk acceptance register.
+# Each entry lets ONE kind of blocking finding through, for a LIMITED time.
+#
+#   id       : unique reference (EXC-YYYY-NNN), quoted in commits / tickets
+#   match    : glob on the finding key  "<tool>:<rule>:<location>"
+#              e.g. "trivy-image:CVE-2026-12345:*"  or  "semgrep:<rule-id>:app/x.py:*"
+#   reason   : WHY the risk is acceptable (not exploitable here, compensating control...)
+#   owner    : who is accountable
+#   created  : YYYY-MM-DD
+#   expires  : YYYY-MM-DD, at most policy.exceptions.max_validity_days after "created".
+#              After this date the finding blocks again automatically.
+#
+# Rules enforced by gate.py: entries missing a field, with an expiry date that is
+# too far away, or that match nothing (stale) are reported; expired entries are ignored.
+# ---------------------------------------------------------------------------
+exceptions: []
+
+# Example (kept as documentation):
+# exceptions:
+#   - id: EXC-2026-001
+#     match: "trivy-image:CVE-2026-99999:*"
+#     reason: >-
+#       Vulnerable code path is in a library the webmail never loads. No fixed version
+#       in Debian 13 yet; re-evaluated when the next base image is published.
+#     owner: aws110503
+#     created: 2026-12-01
+#     expires: 2027-01-15

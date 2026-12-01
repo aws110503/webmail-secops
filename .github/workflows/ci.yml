@@ -8,10 +8,12 @@
 #        ├── sca .............. pip-audit + Trivy fs (dependencies, Dockerfile misconfig)
 #        ├── secrets .......... Gitleaks on the FULL git history
 #        ├── image ............ docker build + Trivy image scan (OS + Python packages)
-#        └── summary .......... normalised findings table (security/findings.py)
+#        │
+#        └── gate ............. SECURITY GATE: security/policy.yml + exceptions.yml
+#              │                 -> blocks the PR / the release on unacceptable risk
+#              └── publish .... (main only) pushes the EXACT image that was scanned to GHCR
 #
-# Step 5 = REPORT mode: scanners never fail the build, only failing tests do.
-# Step 6 adds the policy gate (security/policy.yml) that blocks on findings.
+# Scanners never fail by themselves: they produce reports; the gate decides.
 #
 # Supply-chain hygiene: only GitHub-owned actions, each pinned to a full commit SHA
 # (tags can be moved; SHAs cannot) - Dependabot keeps the SHAs up to date.
@@ -38,7 +40,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PYTHON_VERSION: "3.12"
+  PYTHON_VERSION: "3.13"      # same minor version as the distroless runtime image
   SEMGREP_VERSION: "1.187.0"
   BANDIT_VERSION: "1.9.4"
   PIP_AUDIT_VERSION: "2.10.1"
@@ -259,6 +261,15 @@ jobs:
         with:
           sarif_file: reports/trivy-image.sarif
           category: trivy-image
+      - name: Save the scanned image (published later only if the gate passes)
+        run: |
+          docker image inspect webmail:ci --format 'size: {{.Size}} bytes' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker save webmail:ci | gzip -1 > webmail-image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webmail-image
+          path: webmail-image.tar.gz
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -266,27 +277,99 @@ jobs:
           path: reports/
           retention-days: 30
 
-  # ========================================================================= summary
-  summary:
-    name: Security summary
+  # ========================================================================= gate
+  gate:
+    name: Security gate
     runs-on: ubuntu-24.04
-    needs: [sast, sca, secrets, image]
-    if: always()
+    needs: [tests, sast, sca, secrets, image]
+    if: always()                       # evaluate even if a scan job failed (-> missing report = block)
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write             # comment the decision on the PR
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Tests must have passed
+        if: needs.tests.result != 'success'
+        run: |
+          echo "::error::Tests job result: ${{ needs.tests.result }}"
+          exit 1
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: reports-*
           path: reports
           merge-multiple: true
-      - name: Normalise findings and write the job summary
+      - name: Findings summary
+        run: python3 security/findings.py reports | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Apply the security policy
+        id: gate
         run: |
-          python3 security/findings.py reports | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 security/findings.py reports --json > reports/findings.json
+          pip install "PyYAML==6.0.4"
+          set +e
+          python3 security/gate.py reports \
+            --markdown gate-report.md --json gate-result.json --metrics security-metrics.prom
+          code=$?
+          set -e
+          cat gate-report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+      - name: Comment the decision on the Pull Request
+        if: github.event_name == 'pull_request'
+        continue-on-error: true        # Dependabot / fork PRs get a read-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file gate-report.md --edit-last \
+            || gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file gate-report.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: security-findings
-          path: reports/findings.json
+          name: security-gate
+          path: |
+            gate-report.md
+            gate-result.json
+            security-metrics.prom
           retention-days: 90
+      - name: Enforce the decision
+        if: steps.gate.outputs.exit_code != '0'
+        run: |
+          echo "::error::Security gate BLOCKED this change (see the run summary for the findings)."
+          exit 1
+
+  # ========================================================================= publish
+  publish:
+    name: Publish image (GHCR)
+    runs-on: ubuntu-24.04
+    needs: [gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success'
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write                  # push to ghcr.io/<owner>/<repo>
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: webmail-image
+      - name: Push the scanned image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAG="sha-${GITHUB_SHA::7}"
+          gunzip -c webmail-image.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag webmail:ci "$IMAGE:$TAG"
+          docker tag webmail:ci "$IMAGE:main"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:main"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")
+          {
+            echo "## 📦 Published"
+            echo "- \`$IMAGE:$TAG\`"
+            echo "- digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"

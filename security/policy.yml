@@ -1,0 +1,77 @@
+# ---------------------------------------------------------------------------
+# Security policy: what blocks a merge / a deployment.
+# Enforced by security/gate.py in the CI "Security gate" job.
+#
+# Decisions:
+#   block            -> the gate fails: the PR cannot be merged, the image is not published
+#   block_if_fixable -> block only when a fixed version exists (otherwise: warn)
+#   warn             -> reported in the summary and the PR comment, does not block
+#   report           -> counted in the metrics only
+#
+# A blocking finding can only be let through by a time-limited, owned and
+# justified entry in security/exceptions.yml (risk acceptance).
+# ---------------------------------------------------------------------------
+version: 1
+
+categories:
+  # Leaked credentials: always block, whatever the severity. Revoke the secret!
+  secrets:
+    CRITICAL: block
+    HIGH: block
+    MEDIUM: block
+    LOW: block
+    INFO: block
+
+  # Our own code (Semgrep, Bandit): we can always fix it
+  sast:
+    CRITICAL: block
+    HIGH: block
+    MEDIUM: warn
+    LOW: report
+    INFO: report
+
+  # Python dependencies (pip-audit, Trivy fs): block when upgrading fixes it
+  sca:
+    CRITICAL: block
+    HIGH: block_if_fixable
+    MEDIUM: warn
+    LOW: report
+    INFO: report
+
+  # Container image (Trivy image): OS packages of the base image
+  image:
+    CRITICAL: block
+    HIGH: block_if_fixable
+    MEDIUM: report
+    LOW: report
+    INFO: report
+
+  # Dockerfile / IaC misconfiguration (Trivy fs)
+  misconfig:
+    CRITICAL: block
+    HIGH: block
+    MEDIUM: warn
+    LOW: report
+    INFO: report
+
+  # Running application (OWASP ZAP, Step 7)
+  dast:
+    CRITICAL: block
+    HIGH: block
+    MEDIUM: warn
+    LOW: report
+    INFO: report
+
+# Missing reports are treated as failures: a scanner that silently did not run
+# must not look like "0 findings".
+required_reports:
+  - semgrep.json
+  - bandit.json
+  - pip-audit.json
+  - trivy-fs.json
+  - trivy-image.json
+  - gitleaks.json
+
+exceptions:
+  file: security/exceptions.yml
+  max_validity_days: 90      # an exception can never be longer than 90 days
