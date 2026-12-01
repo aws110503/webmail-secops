@@ -1,0 +1,85 @@
+# Prometheus scrape configuration.
+# Every target is reached by its Docker service name on the shared "monitoring" network.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: test
+
+# Alerting and recording rules are added in Step 9
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  # ---------------------------------------------------------------- application
+  - job_name: webmail-app
+    scrape_interval: 5s            # fine-grained latency during load tests
+    static_configs:
+      - targets: ["app:8000"]
+        labels: { service: webmail }
+
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+
+  # ---------------------------------------------------------------- infrastructure
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      # keep only per-container series (drops cgroup slices without a name)
+      - source_labels: [name]
+        regex: ""
+        action: drop
+
+  # ---------------------------------------------------------------- user experience (outside-in)
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [https_login_page]
+    static_configs:
+      - targets: ["https://nginx/login"]      # through TLS + Nginx, exactly like a user
+        labels: { probe: login_page }
+    relabel_configs: &blackbox_relabel
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  - job_name: blackbox-ready
+    metrics_path: /probe
+    params:
+      module: [http_ready]
+    static_configs:
+      - targets: ["http://app:8000/readyz"]   # app + its DB / IMAP / SMTP dependencies
+        labels: { probe: readiness }
+    relabel_configs: *blackbox_relabel
+
+  - job_name: blackbox-tcp
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets: ["nginx:443"]
+        labels: { probe: tls_port }
+    relabel_configs: *blackbox_relabel
+
+  # ---------------------------------------------------------------- the monitoring stack itself
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]

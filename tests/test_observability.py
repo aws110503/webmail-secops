@@ -23,7 +23,7 @@ def test_security_headers(client):
 
 def test_csrf_enforced():
     from app import create_app
-    from app.config import TestConfig
+    from tests.config import TestConfig
 
     class CsrfOn(TestConfig):
         WTF_CSRF_ENABLED = True
@@ -35,7 +35,7 @@ def test_csrf_enforced():
 def test_behind_proxy_trusts_one_hop_of_forwarded_headers():
     from flask import request
     from app import create_app
-    from app.config import TestConfig
+    from tests.config import TestConfig
 
     class Proxied(TestConfig):
         TRUST_PROXY = True
@@ -58,7 +58,7 @@ def test_behind_proxy_trusts_one_hop_of_forwarded_headers():
 def test_without_proxy_forwarded_headers_are_ignored():
     from flask import request
     from app import create_app
-    from app.config import TestConfig
+    from tests.config import TestConfig
 
     app = create_app(TestConfig)
     seen = {}
@@ -77,7 +77,7 @@ def test_without_proxy_forwarded_headers_are_ignored():
 def test_referrer_policy_keeps_same_origin_referer():
     # no-referrer would break Flask-WTF's strict Referer check on HTTPS POSTs
     from app import create_app
-    from app.config import TestConfig
+    from tests.config import TestConfig
     r = create_app(TestConfig).test_client().get("/login")
     assert r.headers["Referrer-Policy"] == "same-origin"
 
@@ -85,7 +85,7 @@ def test_referrer_policy_keeps_same_origin_referer():
 def test_csrf_over_https_accepts_same_origin_post():
     import re
     from app import create_app
-    from app.config import TestConfig
+    from tests.config import TestConfig
 
     class HttpsCsrf(TestConfig):
         WTF_CSRF_ENABLED = True

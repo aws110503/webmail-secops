@@ -1,0 +1,28 @@
+# Blackbox exporter: synthetic probes = "what a user sees", from outside the app.
+modules:
+  # Login page through Nginx over HTTPS; must return 200 and actually render the form
+  https_login_page:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp: ["Sign in"]
+      tls_config:
+        insecure_skip_verify: true   # self-signed certificate in the test environment
+      preferred_ip_protocol: ip4
+
+  # Readiness endpoint: 200 only if DB + IMAP + SMTP are reachable
+  http_ready:
+    prober: http
+    timeout: 5s
+    http:
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp: ['"status":\s*"ok"']
+      preferred_ip_protocol: ip4
+
+  tcp_connect:
+    prober: tcp
+    timeout: 3s
+    tcp:
+      preferred_ip_protocol: ip4

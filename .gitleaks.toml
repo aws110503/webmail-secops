@@ -1,0 +1,15 @@
+# Gitleaks configuration: default rules + a SHORT, explicit allow-list.
+# Every entry below is a documented non-secret. Do not allow-list whole folders:
+# a real key pasted into tests/ or docs/ must still be caught.
+title = "webmail-secops"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Documented placeholders and test-only values"
+regexes = [
+  '''CHANGE_ME''',                 # .env.example placeholders
+  '''test-only-not-a-secret''',    # TestConfig.SECRET_KEY (tests only)
+  '''super-secret-dev-key''',      # Semgrep rule test case (intentionally bad code)
+]

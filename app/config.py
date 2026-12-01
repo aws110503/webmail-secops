@@ -36,11 +36,3 @@ class Config:
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")  # tracing disabled if unset
 
-
-class TestConfig(Config):
-    TESTING = True
-    SECRET_KEY = "test-only-not-a-secret"
-    SESSION_COOKIE_SECURE = False
-    WTF_CSRF_ENABLED = False
-    DATABASE_URL = "sqlite:///:memory:"
-    OTEL_ENDPOINT = None

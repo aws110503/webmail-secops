@@ -1,0 +1,143 @@
+// ---------------------------------------------------------------------------
+// Grafana Alloy: the single collector of the platform.
+//   1. LOGS   : discovers every Docker container, tails stdout/stderr, parses the
+//               JSON lines of the webmail app and Nginx, and ships them to Loki.
+//   2. TRACES : receives OpenTelemetry spans from the app (OTLP gRPC/HTTP),
+//               batches them and forwards them to Tempo.
+// UI (pipeline graph, component health): http://localhost:12345
+// ---------------------------------------------------------------------------
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+// =========================================================================== LOGS
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+}
+
+// Turn Docker metadata into Loki labels (low cardinality only)
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.webmail.receiver]
+}
+
+loki.process "webmail" {
+  // ---- Flask app: one JSON object per line (python-json-logger)
+  stage.match {
+    selector = "{service=\"app\"} |= \"{\""
+
+    stage.json {
+      expressions = {
+        level    = "level",
+        logger   = "logger",
+        trace_id = "trace_id",
+      }
+    }
+    // level/logger as labels: few values -> cheap to index, great for filtering
+    stage.labels {
+      values = {
+        level  = "",
+        logger = "",
+      }
+    }
+  }
+
+  // trace_id only when present: stored as structured metadata (not a label,
+  // it would explode cardinality) -> Grafana links each log line to its trace
+  stage.match {
+    selector = "{service=\"app\"} |~ \"\\\"trace_id\\\": \\\"[0-9a-f]{32}\\\"\""
+
+    stage.json {
+      expressions = { trace_id = "trace_id" }
+    }
+    stage.structured_metadata {
+      values = { trace_id = "" }
+    }
+  }
+
+  // ---- Nginx access log: JSON with status + latency
+  stage.match {
+    selector = "{service=\"nginx\"} |= \"\\\"source\\\":\\\"nginx\\\"\""
+
+    stage.json {
+      expressions = { status = "status" }
+    }
+    // keep only the status CLASS as a label (2xx/3xx/4xx/5xx): bounded cardinality
+    stage.regex {
+      expression = "^(?P<status_class>[1-5])"
+      source     = "status"
+    }
+    stage.template {
+      source   = "status_class"
+      template = "{{ .Value }}xx"
+    }
+    stage.labels {
+      values = { status_class = "" }
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+// =========================================================================== TRACES
+
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true    // private Docker network
+    }
+  }
+}

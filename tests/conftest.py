@@ -4,7 +4,7 @@ import socket
 import pytest
 
 from app import create_app
-from app.config import TestConfig
+from tests.config import TestConfig
 from app.mail_client import AuthError, Message
 
 
@@ -75,5 +75,7 @@ def _port_open(host, port):
 def greenmail():
     host = os.getenv("IMAP_HOST", "localhost")
     if not _port_open(host, int(os.getenv("IMAP_PORT", "3143"))):
+        if os.getenv("REQUIRE_GREENMAIL"):   # set in CI: a skipped integration test is a failure
+            pytest.fail("GreenMail is required (REQUIRE_GREENMAIL=1) but not reachable")
         pytest.skip("GreenMail not running (start it with: docker compose -f deploy/webmail/docker-compose.dev.yml up -d)")
     return host

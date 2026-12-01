@@ -15,8 +15,8 @@ See [`docs/01-architecture.md`](docs/01-architecture.md).
 | 1 | Architecture & repository layout | ✅ |
 | 2 | Flask webmail + GreenMail + PostgreSQL, instrumented (metrics/logs/traces), tests | ✅ |
 | 3 | Containerisation (Dockerfile, Nginx HTTPS, hardened compose stack) | ✅ |
-| 4 | Observability stack (Prometheus, exporters, Alloy, Loki, Tempo, Grafana) | ⏳ |
-| 5 | CI: tests, SAST, SCA, secrets, image build & scan | ⏳ |
+| 4 | Observability stack (Prometheus, exporters, Alloy, Loki, Tempo, Grafana) | ✅ |
+| 5 | CI: tests, SAST, SCA, secrets, image build & scan | ✅ |
 | 6 | Security gate, risk exceptions, security metrics → Grafana | ⏳ |
 | 7 | CD to test VM (self-hosted runner) + DAST with ZAP | ⏳ |
 | 8 | k6 load tests + performance/UX dashboards | ⏳ |

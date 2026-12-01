@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Dashboards as code: generates the Grafana dashboard JSON files.
+
+    python3 deploy/observability/grafana/build_dashboards.py
+
+Edit the panel lists below, re-run, commit the JSON. Grafana picks up the
+files automatically (provisioning reloads every few seconds).
+
+Design rules applied (see docs/04-observability.md):
+  * headline numbers are stat tiles; trends are time series
+  * one unit / one y-axis per panel (no dual axes)
+  * a legend only when a panel has more than one series
+  * green/orange/red is reserved for status thresholds
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+OUT = Path(__file__).parent / "dashboards"
+PROM = {"type": "prometheus", "uid": "prometheus"}
+LOKI = {"type": "loki", "uid": "loki"}
+RATE = "$__rate_interval"
+
+
+# --------------------------------------------------------------------------- panel helpers
+class Layout:
+    """Places panels left-to-right on Grafana's 24-column grid."""
+
+    def __init__(self) -> None:
+        self.x = self.y = self.row_h = 0
+        self.next_id = 1
+
+    def place(self, w: int, h: int) -> dict:
+        if self.x + w > 24:
+            self.x, self.y, self.row_h = 0, self.y + self.row_h, 0
+        pos = {"x": self.x, "y": self.y, "w": w, "h": h}
+        self.x += w
+        self.row_h = max(self.row_h, h)
+        return pos
+
+    def new_row(self) -> None:
+        if self.x:
+            self.x, self.y, self.row_h = 0, self.y + self.row_h, 0
+
+    def pid(self) -> int:
+        self.next_id += 1
+        return self.next_id - 1
+
+
+def thresholds(*steps):
+    """steps: (color, value) pairs; first value is the base (None)."""
+    return {"mode": "absolute",
+            "steps": [{"color": c, "value": v} for c, v in steps]}
+
+
+GREEN_GOOD_HIGH = lambda warn, crit: thresholds(("red", None), ("orange", crit), ("green", warn))
+GREEN_GOOD_LOW = lambda warn, crit: thresholds(("green", None), ("orange", warn), ("red", crit))
+NEUTRAL = thresholds(("text", None))
+
+
+def stat(L, title, expr, unit="short", th=NEUTRAL, w=4, h=4, desc="", decimals=None,
+         text_mode="auto", legend="", graph=True, instant=False):
+    p = {
+        "id": L.pid(), "type": "stat", "title": title, "description": desc,
+        "gridPos": L.place(w, h), "datasource": PROM,
+        "targets": [{"refId": "A", "expr": expr, "legendFormat": legend, "instant": instant,
+                     "range": not instant}],
+        "fieldConfig": {"defaults": {"unit": unit, "thresholds": th,
+                                     "color": {"mode": "thresholds"}}, "overrides": []},
+        "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+                    "colorMode": "value", "graphMode": "area" if graph else "none",
+                    "textMode": text_mode, "justifyMode": "auto", "orientation": "auto"},
+    }
+    if decimals is not None:
+        p["fieldConfig"]["defaults"]["decimals"] = decimals
+    return p
+
+
+def ts(L, title, targets, unit="short", w=12, h=8, desc="", stack=False, min0=True,
+       th=None, show_thresholds=False):
+    """targets: list of (expr, legendFormat)."""
+    multi = len(targets) > 1 or any("{{" in lf for _, lf in targets)
+    custom = {"lineWidth": 2, "fillOpacity": 8, "showPoints": "never",
+              "spanNulls": True, "axisSoftMin": 0 if min0 else None,
+              "stacking": {"mode": "normal" if stack else "none", "group": "A"},
+              "thresholdsStyle": {"mode": "dashed" if show_thresholds else "off"}}
+    return {
+        "id": L.pid(), "type": "timeseries", "title": title, "description": desc,
+        "gridPos": L.place(w, h), "datasource": PROM,
+        "targets": [{"refId": chr(65 + i), "expr": e, "legendFormat": lf}
+                    for i, (e, lf) in enumerate(targets)],
+        "fieldConfig": {"defaults": {"unit": unit, "custom": custom,
+                                     "color": {"mode": "palette-classic"},
+                                     "thresholds": th or NEUTRAL},
+                        "overrides": []},
+        "options": {"legend": {"showLegend": multi, "displayMode": "list",
+                               "placement": "bottom", "calcs": []},
+                    "tooltip": {"mode": "multi" if multi else "single", "sort": "desc"}},
+    }
+
+
+def logs(L, title, expr, w=24, h=10, desc=""):
+    return {
+        "id": L.pid(), "type": "logs", "title": title, "description": desc,
+        "gridPos": L.place(w, h), "datasource": LOKI,
+        "targets": [{"refId": "A", "expr": expr, "queryType": "range"}],
+        "options": {"showTime": True, "wrapLogMessage": True, "enableLogDetails": True,
+                    "prettifyLogMessage": False, "sortOrder": "Descending",
+                    "dedupStrategy": "none"},
+    }
+
+
+def up_table(L, title, w=8, h=8):
+    return {
+        "id": L.pid(), "type": "table", "title": title,
+        "description": "Every Prometheus scrape target. DOWN = the component is unreachable.",
+        "gridPos": L.place(w, h), "datasource": PROM,
+        "targets": [{"refId": "A", "expr": "up", "instant": True, "range": False,
+                     "format": "table"}],
+        "transformations": [{"id": "organize", "options": {
+            "excludeByName": {"Time": True, "__name__": True, "environment": True},
+            "renameByName": {"job": "Target", "instance": "Address", "Value": "Status"}}}],
+        "fieldConfig": {
+            "defaults": {"custom": {"align": "auto"}},
+            "overrides": [{"matcher": {"id": "byName", "options": "Status"}, "properties": [
+                {"id": "mappings", "value": [{"type": "value", "options": {
+                    "0": {"text": "DOWN", "color": "red", "index": 0},
+                    "1": {"text": "UP", "color": "green", "index": 1}}}]},
+                {"id": "custom.cellOptions", "value": {"type": "color-background"}}]}]},
+        "options": {"showHeader": True, "sortBy": [{"displayName": "Status", "desc": False}]},
+    }
+
+
+def row(L, title):
+    L.new_row()
+    p = {"id": L.pid(), "type": "row", "title": title, "collapsed": False, "panels": [],
+         "gridPos": {"x": 0, "y": L.y, "w": 24, "h": 1}}
+    L.y += 1
+    return p
+
+
+def dashboard(uid, title, tags, panels, desc, refresh="10s", time_from="now-1h"):
+    return {
+        "uid": uid, "title": title, "description": desc, "tags": tags,
+        "timezone": "browser", "editable": False, "graphTooltip": 1,  # shared crosshair
+        "refresh": refresh, "schemaVersion": 39, "version": 1,
+        "time": {"from": time_from, "to": "now"},
+        "templating": {"list": []}, "annotations": {"list": []}, "links": [
+            {"title": "Webmail dashboards", "type": "dashboards", "tags": ["webmail"],
+             "asDropdown": True, "includeVars": False, "keepTime": True}],
+        "panels": panels,
+    }
+
+
+# --------------------------------------------------------------------------- expressions
+REQ = "webmail_http_requests_total"
+DUR = "webmail_http_request_duration_seconds_bucket"
+ALL_RATE = f"sum(rate({REQ}[{RATE}]))"
+ERR_RATE = f'sum(rate({REQ}{{status=~"5.."}}[{RATE}]))'
+
+
+def quantile(q, by=""):
+    grp = f"le{', ' + by if by else ''}"
+    return f"histogram_quantile({q}, sum by ({grp}) (rate({DUR}[{RATE}])))"
+
+
+WEBMAIL = 'container_label_com_docker_compose_project="webmail"'
+SVC = "container_label_com_docker_compose_service"
+
+
+# --------------------------------------------------------------------------- dashboard 1
+def performance():
+    L = Layout()
+    P = []
+    P.append(row(L, "Service health: is the webmail OK right now?"))
+    P += [
+        stat(L, "Availability (login page)",
+             'avg_over_time(probe_success{probe="login_page"}[$__range]) * 100',
+             unit="percent", decimals=2, th=GREEN_GOOD_HIGH(99.9, 99),
+             desc="Share of synthetic HTTPS probes (every 15 s, through Nginx) that saw "
+                  "the login form. Green >= 99.9 %, orange >= 99 %."),
+        stat(L, "Request rate", ALL_RATE, unit="reqps", decimals=2,
+             desc="HTTP requests per second handled by the Flask app."),
+        stat(L, "Error rate (5xx)", f"100 * ({ERR_RATE} or vector(0)) / clamp_min({ALL_RATE}, 1e-9)",
+             unit="percent", decimals=2, th=GREEN_GOOD_LOW(1, 5),
+             desc="Share of requests answered with a 5xx. Green < 1 %, red >= 5 %."),
+        stat(L, "Latency p95", quantile(0.95), unit="s", decimals=3,
+             th=GREEN_GOOD_LOW(0.3, 1),
+             desc="95 % of requests are faster than this. Green < 300 ms, red >= 1 s."),
+        stat(L, "Failed logins (range)",
+             'sum(increase(webmail_logins_total{result="failure"}[$__range])) or vector(0)',
+             decimals=0, graph=False, th=GREEN_GOOD_LOW(10, 50),
+             desc="Failed login attempts over the selected time range (brute-force signal)."),
+        stat(L, "Deployed version", "max by (version) (webmail_app_info)", legend="{{version}}",
+             text_mode="name", graph=False, instant=True,
+             desc="Image version currently running (APP_VERSION build argument)."),
+    ]
+
+    P.append(row(L, "Traffic & latency (RED method)"))
+    P += [
+        ts(L, "Requests per second by endpoint",
+           [(f"sum by (endpoint) (rate({REQ}[{RATE}]))", "{{endpoint}}")], unit="reqps",
+           stack=True, desc="Rate: which pages users hit (route names, not raw URLs)."),
+        ts(L, "Latency percentiles (all endpoints)",
+           [(quantile(0.50), "p50"), (quantile(0.95), "p95"), (quantile(0.99), "p99")],
+           unit="s", th=GREEN_GOOD_LOW(0.3, 1), show_thresholds=True,
+           desc="Duration: dashed lines = 300 ms target and 1 s limit."),
+        ts(L, "Latency p95 by endpoint", [(quantile(0.95, "endpoint"), "{{endpoint}}")],
+           unit="s", desc="Find the slow page."),
+        ts(L, "Responses by status class",
+           [(f'sum by (class) (label_replace(rate({REQ}[{RATE}]), "class", "${{1}}xx", '
+             f'"status", "(.).."))', "{{class}}")], unit="reqps", stack=True,
+           desc="Errors: 4xx = client errors (CSRF, 404, bad login), 5xx = server errors."),
+        ts(L, "In-flight requests", [("sum(webmail_http_requests_in_progress)", "in flight")],
+           desc="Saturation: requests being processed right now across all Gunicorn workers."),
+        ts(L, "Mail server latency p95 by operation",
+           [("histogram_quantile(0.95, sum by (le, operation) "
+             f"(rate(webmail_mail_backend_duration_seconds_bucket[{RATE}])))", "{{operation}}")],
+           unit="s", desc="Is the IMAP/SMTP backend the bottleneck? (login, list, fetch, send...)"),
+    ]
+
+    P.append(row(L, "User experience & business activity"))
+    P += [
+        ts(L, "Probe duration (outside-in)",
+           [('probe_duration_seconds{job=~"blackbox-.*"}', "{{probe}}")], unit="s", w=8,
+           desc="Time for a synthetic client to get the page, including TLS and Nginx."),
+        ts(L, "Logins per minute",
+           [(f"sum by (result) (rate(webmail_logins_total[{RATE}])) * 60", "{{result}}")],
+           unit="short", w=8, desc="success / failure / error (mail server unavailable)."),
+        ts(L, "Mails sent per minute",
+           [(f"sum by (result) (rate(webmail_mails_sent_total[{RATE}])) * 60", "{{result}}")],
+           unit="short", w=8),
+        ts(L, "Nginx active connections", [("nginx_connections_active", "active")], w=12,
+           desc="Open client connections on the reverse proxy."),
+        ts(L, "Nginx requests per second",
+           [(f"rate(nginx_http_requests_total[{RATE}])", "requests")], unit="reqps", w=12,
+           desc="Everything reaching Nginx, including redirects, static files and 429s."),
+    ]
+
+    P.append(row(L, "Logs"))
+    P += [
+        logs(L, "App warnings & errors", '{service="app", level=~"WARNING|ERROR|CRITICAL"}',
+             w=12, desc="Expand a line: trace_id links to the full request trace in Tempo."),
+        logs(L, "Security audit trail", '{service="app", logger="webmail.audit"}', w=12,
+             desc="login / logout / send / delete / csrf_rejected events with client IP."),
+    ]
+    return dashboard("webmail-performance", "Webmail - Performance & UX",
+                     ["webmail", "performance"], P,
+                     "RED metrics, synthetic availability and user-facing activity of the webmail.")
+
+
+# --------------------------------------------------------------------------- dashboard 2
+def infrastructure():
+    L = Layout()
+    P = []
+    P.append(row(L, "Host (WSL2 VM)"))
+    P += [
+        stat(L, "Host CPU",
+             f'100 * (1 - avg(rate(node_cpu_seconds_total{{mode="idle"}}[{RATE}])))',
+             unit="percent", decimals=1, th=GREEN_GOOD_LOW(70, 90), w=6),
+        stat(L, "Host memory used",
+             "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+             unit="percent", decimals=1, th=GREEN_GOOD_LOW(75, 90), w=6),
+        stat(L, "Root disk used",
+             '100 * (1 - node_filesystem_avail_bytes{mountpoint="/"} '
+             '/ node_filesystem_size_bytes{mountpoint="/"})',
+             unit="percent", decimals=1, th=GREEN_GOOD_LOW(75, 90), w=6),
+        stat(L, "Targets up", "count(up == 1)", decimals=0, graph=False, w=6,
+             desc="Number of healthy scrape targets (see table below for details)."),
+        ts(L, "Host CPU usage by mode",
+           [(f'100 * sum by (mode) (rate(node_cpu_seconds_total{{mode!="idle"}}[{RATE}])) '
+             f'/ scalar(count(count by (cpu) (node_cpu_seconds_total)))', "{{mode}}")],
+           unit="percent", stack=True, w=8),
+        ts(L, "Host memory",
+           [("node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes", "used"),
+            ("node_memory_MemAvailable_bytes", "available")], unit="bytes", stack=True, w=8),
+        up_table(L, "Scrape targets"),
+    ]
+
+    P.append(row(L, "Webmail containers (cAdvisor)"))
+    P += [
+        ts(L, "CPU by service (cores)",
+           [(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{WEBMAIL}}}[{RATE}]))",
+             f"{{{{{SVC}}}}}")], unit="short",
+           desc="1.0 = one full CPU core. The app container is limited to 1 core."),
+        ts(L, "Memory by service (working set)",
+           [(f"sum by ({SVC}) (container_memory_working_set_bytes{{{WEBMAIL}}})",
+             f"{{{{{SVC}}}}}")], unit="bytes"),
+        ts(L, "App memory vs its 512 MiB limit",
+           [(f'100 * sum(container_memory_working_set_bytes{{{SVC}="app"}}) '
+             f'/ sum(container_spec_memory_limit_bytes{{{SVC}="app"}})', "app")],
+           unit="percent", th=GREEN_GOOD_LOW(80, 95), show_thresholds=True,
+           desc="Above 100 % the kernel kills the container (OOM)."),
+        ts(L, "App CPU vs its 1-core limit",
+           [(f'100 * sum(rate(container_cpu_usage_seconds_total{{{SVC}="app"}}[{RATE}])) '
+             f'/ (sum(container_spec_cpu_quota{{{SVC}="app"}}) '
+             f'/ sum(container_spec_cpu_period{{{SVC}="app"}}))', "app")],
+           unit="percent", th=GREEN_GOOD_LOW(80, 95), show_thresholds=True,
+           desc="At 100 % the app is CPU-throttled: latency rises (watch it during k6 tests)."),
+        ts(L, "Network received by service",
+           [(f"sum by ({SVC}) (rate(container_network_receive_bytes_total{{{WEBMAIL}}}[{RATE}]))",
+             f"{{{{{SVC}}}}}")], unit="Bps"),
+        ts(L, "Network sent by service",
+           [(f"sum by ({SVC}) (rate(container_network_transmit_bytes_total{{{WEBMAIL}}}[{RATE}]))",
+             f"{{{{{SVC}}}}}")], unit="Bps"),
+    ]
+
+    P.append(row(L, "Monitoring stack"))
+    P += [
+        ts(L, "Prometheus active series",
+           [("prometheus_tsdb_head_series", "series")], w=8),
+        ts(L, "Log lines ingested per second",
+           [(f"sum(rate(loki_distributor_lines_received_total[{RATE}]))", "lines/s")], w=8),
+        ts(L, "Spans received per second",
+           [(f"sum(rate(tempo_distributor_spans_received_total[{RATE}]))", "spans/s")], w=8),
+    ]
+    return dashboard("webmail-infrastructure", "Webmail - Infrastructure",
+                     ["webmail", "infrastructure"], P,
+                     "Host, containers and the monitoring stack itself.", refresh="15s")
+
+
+if __name__ == "__main__":
+    OUT.mkdir(exist_ok=True)
+    for name, build in (("webmail-performance", performance),
+                        ("webmail-infrastructure", infrastructure)):
+        path = OUT / f"{name}.json"
+        path.write_text(json.dumps(build(), indent=2) + "\n")
+        print(f"wrote {path}")

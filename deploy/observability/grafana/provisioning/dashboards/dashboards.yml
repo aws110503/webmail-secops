@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: webmail
+    folder: Webmail
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false        # dashboards are code: edit the JSON in Git
+    options:
+      path: /var/lib/grafana/dashboards

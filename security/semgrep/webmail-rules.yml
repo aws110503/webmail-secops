@@ -1,0 +1,183 @@
+# ---------------------------------------------------------------------------
+# Project-specific Semgrep rules for the webmail.
+# They complement the community packs (p/python, p/flask, p/owasp-top-ten)
+# with patterns that matter for THIS code base. Each rule has test cases in
+# webmail-rules.py ("# ruleid:" must match, "# ok:" must not):
+#     semgrep --test security/semgrep
+# Severity: ERROR -> High (blocking in Step 6), WARNING -> Medium, INFO -> Low
+# ---------------------------------------------------------------------------
+rules:
+  - id: webmail-sqli-raw-sql-string-building
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL built from a string (f-string, format, % or +) and passed to the database.
+      A value coming from the request can change the query (SQL injection).
+      Use bound parameters: text("... WHERE x = :x"), {"x": value}.
+    metadata:
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command"]
+      owasp: ["A03:2021 - Injection"]
+      category: security
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: sqlalchemy.text(f"...")
+          - pattern: sqlalchemy.text("..." % $X)
+          - pattern: sqlalchemy.text("...".format(...))
+          - pattern: sqlalchemy.text("..." + $X)
+          - pattern: sqlalchemy.text("..." + $X + "...")
+          - pattern: $CONN.execute(f"...", ...)
+          - pattern: $CONN.execute("..." % $X, ...)
+          - pattern: $CONN.execute("...".format(...), ...)
+          - pattern: $CONN.execute("..." + $X, ...)
+          - pattern: $CONN.execute("..." + $X + "...", ...)
+          - pattern: $CONN.exec_driver_sql(f"...", ...)
+          - pattern: |
+              $Q = f"..."
+              ...
+              $CONN.execute(sqlalchemy.text($Q), ...)
+
+  - id: webmail-imap-command-injection
+    languages: [python]
+    severity: ERROR
+    message: >-
+      IMAP command argument built from a string. A crafted value (quotes, parentheses,
+      CRLF) can inject IMAP commands. Validate UIDs with str.isdigit() and pass search
+      text as an IMAP literal (conn.literal = ...).
+    metadata:
+      cwe: ["CWE-77: Improper Neutralization of Special Elements used in a Command"]
+      owasp: ["A03:2021 - Injection"]
+      category: security
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $CONN.uid($CMD, ..., f"...", ...)
+      - pattern: $CONN.uid($CMD, ..., "..." + $X, ...)
+      - pattern: $CONN.uid($CMD, ..., "..." + $X + "...", ...)
+      - pattern: $CONN.uid($CMD, ..., "..." % $X, ...)
+      - pattern: $CONN.search($CS, f"...")
+      - pattern: $CONN.search($CS, "..." + $X)
+
+  - id: webmail-jinja-safe-filter-on-unsanitised-value
+    languages: [generic]
+    paths:
+      include: ["*.html"]
+    severity: ERROR
+    message: >-
+      The |safe filter disables HTML escaping. Only values sanitised server-side
+      (variables named safe_*) may use it; anything else is stored XSS, e.g. an
+      HTML email body rendered as-is.
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation"]
+      owasp: ["A03:2021 - Injection"]
+      category: security
+      confidence: HIGH
+    patterns:
+      - pattern-regex: '\{\{\s*[\w.\[\]"'']+\s*\|\s*safe\s*\}\}'
+      - pattern-not-regex: '\{\{\s*safe_\w+\s*\|\s*safe\s*\}\}'
+
+  - id: webmail-markup-on-variable
+    languages: [python]
+    severity: ERROR
+    message: Markup(...) on a variable marks it as safe HTML and bypasses autoescaping (XSS).
+    metadata:
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation"]
+      category: security
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: markupsafe.Markup($X)
+          - pattern: flask.Markup($X)
+      - pattern-not: markupsafe.Markup("...")
+      - pattern-not: flask.Markup("...")
+
+  - id: webmail-path-traversal-from-request
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A file path is built from request data. "../" sequences can read or overwrite
+      arbitrary files. Use an allow-list or werkzeug.utils.secure_filename().
+    metadata:
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      category: security
+      confidence: MEDIUM
+    mode: taint
+    pattern-sources:
+      - pattern: flask.request.$ATTR.get(...)
+      - pattern: flask.request.$ATTR[...]
+      - pattern: flask.request.$ATTR
+    pattern-sanitizers:
+      - pattern: werkzeug.utils.secure_filename(...)
+    pattern-sinks:
+      - pattern: open(...)
+      - pattern: flask.send_file(...)
+      - pattern: flask.send_from_directory($DIR, ...)
+      - pattern: os.path.join(...)
+
+  - id: webmail-hardcoded-secret-key
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Hard-coded Flask SECRET_KEY. Anyone who reads the code can forge session cookies
+      (and here, decrypt the stored IMAP passwords). Read it from the environment.
+    metadata:
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      category: security
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  class $C(...):
+                    ...
+              - pattern: SECRET_KEY = "..."
+          - pattern: $APP.config["SECRET_KEY"] = "..."
+          - pattern: $APP.secret_key = "..."
+      # TestConfig is the documented, accepted exception (tests only)
+      - pattern-not-inside: |
+          class TestConfig(...):
+            ...
+
+  - id: webmail-csrf-protection-disabled
+    languages: [python]
+    severity: ERROR
+    message: CSRF protection disabled outside of the test configuration.
+    metadata:
+      cwe: ["CWE-352: Cross-Site Request Forgery"]
+      category: security
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - pattern: WTF_CSRF_ENABLED = False
+          - pattern: $APP.config["WTF_CSRF_ENABLED"] = False
+          - pattern: csrf.exempt($VIEW)
+      - pattern-not-inside: |
+          class TestConfig(...):
+            ...
+      - pattern-not: csrf.exempt(health_bp)
+
+  - id: webmail-flask-debug-enabled
+    languages: [python]
+    severity: WARNING
+    message: Flask debug mode exposes an interactive debugger (remote code execution).
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+
+  - id: webmail-tls-verification-disabled
+    languages: [python]
+    severity: WARNING
+    message: TLS certificate verification disabled (man-in-the-middle).
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      category: security
+      confidence: HIGH
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: $CTX.check_hostname = False

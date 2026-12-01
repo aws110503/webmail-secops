@@ -1,0 +1,156 @@
+# ---------------------------------------------------------------------------
+# Observability stack (Block 3 of the architecture).
+#
+#   Start the webmail stack FIRST (it creates the shared "monitoring" network):
+#     cd deploy/webmail && docker compose up -d
+#   Then:
+#     cd deploy/observability
+#     cp .env.example .env      # set the Grafana admin password
+#     docker compose up -d
+#
+#   Grafana     http://localhost:3000
+#   Prometheus  http://localhost:9090
+#   Alloy UI    http://localhost:12345
+#   (all bound to 127.0.0.1: not reachable from other machines)
+#
+# Data flow:
+#   metrics : app / nginx-exporter / node-exporter / cadvisor / blackbox -> Prometheus
+#   logs    : every container's stdout -> Alloy (docker socket) -> Loki
+#   traces  : app (OTLP) -> Alloy :4318 -> Tempo
+# ---------------------------------------------------------------------------
+name: observability
+
+x-common: &common
+  restart: unless-stopped
+  networks: [monitoring]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  # ------------------------------------------------------------- storage
+  prometheus:
+    <<: *common
+    image: prom/prometheus:v3.13.5          # LTS release
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle               # POST /-/reload after config edits
+      - --web.enable-remote-write-receiver   # k6 pushes load-test metrics here (Step 8)
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+
+  loki:
+    <<: *common
+    image: grafana/loki:3.7.4
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+
+  # Tempo 2.10 images have no shell: a busybox init container fixes volume ownership
+  tempo-init:
+    image: busybox:1.37.0
+    user: root
+    entrypoint: ["chown", "-R", "10001:10001", "/var/tempo"]
+    volumes:
+      - tempo-data:/var/tempo
+    restart: "no"
+
+  tempo:
+    <<: *common
+    image: grafana/tempo:2.10.2
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    depends_on:
+      tempo-init: { condition: service_completed_successfully }
+
+  # ------------------------------------------------------------- collection
+  alloy:
+    <<: *common
+    image: grafana/alloy:v1.22.0
+    user: "0:0"   # needs the Docker socket to discover containers and read their logs
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    ports: ["127.0.0.1:12345:12345"]
+    depends_on: [loki, tempo]
+
+  node-exporter:
+    <<: *common
+    image: prom/node-exporter:v1.9.1
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|mnt/wsl.*|mnt/[a-z])($|/)
+    pid: host
+    volumes:
+      - /:/host:ro
+
+  cadvisor:
+    <<: *common
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    privileged: true
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=10s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  nginx-exporter:
+    <<: *common
+    image: nginx/nginx-prometheus-exporter:1.4.2
+    command: ["--nginx.scrape-uri=http://nginx:8081/stub_status"]
+
+  blackbox-exporter:
+    <<: *common
+    image: prom/blackbox-exporter:v0.27.0
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+
+  # ------------------------------------------------------------- visualisation
+  grafana:
+    <<: *common
+    image: grafana/grafana:12.4.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in deploy/observability/.env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/webmail-performance.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus, loki, tempo]
+
+networks:
+  monitoring:
+    external: true    # created by deploy/webmail/docker-compose.yml
+
+volumes:
+  prometheus-data: {}
+  loki-data: {}
+  tempo-data: {}
+  alloy-data: {}
+  grafana-data: {}

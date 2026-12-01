@@ -1,0 +1,291 @@
+# ---------------------------------------------------------------------------
+# CI: tests + security scans (Block 1 of the architecture)
+#
+#   push (any branch) / Pull Request to main / nightly / manual
+#        │
+#        ├── tests ............ pytest + GreenMail service (unit + integration)
+#        ├── sast ............. Semgrep (community packs + custom rules) + Bandit
+#        ├── sca .............. pip-audit + Trivy fs (dependencies, Dockerfile misconfig)
+#        ├── secrets .......... Gitleaks on the FULL git history
+#        ├── image ............ docker build + Trivy image scan (OS + Python packages)
+#        └── summary .......... normalised findings table (security/findings.py)
+#
+# Step 5 = REPORT mode: scanners never fail the build, only failing tests do.
+# Step 6 adds the policy gate (security/policy.yml) that blocks on findings.
+#
+# Supply-chain hygiene: only GitHub-owned actions are used; every scanner is
+# installed at an exact version (PyPI) or run from an exact image tag.
+# (The March 2026 Trivy incident hijacked floating tags of a third-party action.)
+# ---------------------------------------------------------------------------
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["docs/**", "**/*.md"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * *"        # nightly: catches NEW CVEs in unchanged code
+  workflow_dispatch:
+
+permissions:
+  contents: read                 # least privilege; jobs add what they need
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  SEMGREP_VERSION: "1.187.0"
+  BANDIT_VERSION: "1.9.4"
+  PIP_AUDIT_VERSION: "2.10.1"
+  TRIVY_IMAGE: "aquasec/trivy:0.72.0"
+  GITLEAKS_IMAGE: "zricethezav/gitleaks:v8.30.1"
+
+jobs:
+  # ========================================================================= tests
+  tests:
+    name: Tests (unit + integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      greenmail:
+        image: greenmail/standalone:2.1.8
+        env:
+          GREENMAIL_OPTS: >-
+            -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+            -Dgreenmail.hostname=0.0.0.0
+            -Dgreenmail.users=alice:alice123@webmail.local,bob:bob123@webmail.local
+            -Dgreenmail.users.login=local_part
+        ports: ["3143:3143", "3025:3025"]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Wait for GreenMail
+        run: |
+          for _ in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/3143) 2>/dev/null; then echo "GreenMail is up"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::GreenMail did not start"; exit 1
+      - name: Run pytest
+        env:
+          IMAP_HOST: localhost
+          SMTP_HOST: localhost
+          REQUIRE_GREENMAIL: "1"      # integration tests must run, not be skipped
+        run: |
+          mkdir -p reports
+          pytest -v --junitxml=reports/junit.xml \
+            --cov=app --cov=security --cov-report=xml:reports/coverage.xml --cov-report=term
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "## 🧪 Tests & coverage"
+            python -m coverage report --format=markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-tests
+          path: reports/
+          retention-days: 30
+
+  # ========================================================================= SAST
+  sast:
+    name: SAST (Semgrep + Bandit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write        # upload SARIF to the GitHub "Security" tab
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install scanners (exact versions)
+        run: pip install "semgrep==${SEMGREP_VERSION}" "bandit[sarif]==${BANDIT_VERSION}"
+      - name: Semgrep rule self-tests (custom rules must still catch their test cases)
+        run: semgrep --test --metrics=off security/semgrep
+      - name: Semgrep scan
+        run: |
+          mkdir -p reports
+          semgrep scan --metrics=off --disable-version-check \
+            --config p/python --config p/flask --config p/owasp-top-ten \
+            --config security/semgrep/webmail-rules.yml \
+            --json-output=reports/semgrep.json --sarif-output=reports/semgrep.sarif \
+            .
+      - name: Bandit scan
+        run: |
+          bandit -r app -f json  -o reports/bandit.json  --exit-zero
+          bandit -r app -f sarif -o reports/bandit.sarif --exit-zero
+      - name: Upload Semgrep SARIF
+        if: always() && hashFiles('reports/semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: reports/semgrep.sarif
+          category: semgrep
+      - name: Upload Bandit SARIF
+        if: always() && hashFiles('reports/bandit.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: reports/bandit.sarif
+          category: bandit
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-sast
+          path: reports/
+          retention-days: 30
+
+  # ========================================================================= SCA
+  sca:
+    name: SCA (pip-audit + Trivy fs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: pip-audit (PyPI advisory database)
+        run: |
+          mkdir -p reports
+          pip install "pip-audit==${PIP_AUDIT_VERSION}"
+          # exit code 1 = vulnerabilities found: recorded in the report, judged by the gate (Step 6)
+          pip-audit -r requirements.txt --format json --output reports/pip-audit.json \
+            --progress-spinner off || echo "pip-audit reported vulnerabilities"
+      - name: Trivy fs (dependencies + Dockerfile misconfiguration)
+        run: |
+          docker run --rm -v "$PWD:/src" "$TRIVY_IMAGE" fs \
+            --scanners vuln,misconfig --skip-dirs /src/tests --skip-dirs /src/security/semgrep \
+            --format json --output /src/reports/trivy-fs.json /src
+          docker run --rm -v "$PWD/reports:/reports" "$TRIVY_IMAGE" convert \
+            --format sarif --output /reports/trivy-fs.sarif /reports/trivy-fs.json
+      - name: Upload Trivy fs SARIF
+        if: always() && hashFiles('reports/trivy-fs.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: reports/trivy-fs.sarif
+          category: trivy-fs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-sca
+          path: reports/
+          retention-days: 30
+
+  # ========================================================================= secrets
+  secrets:
+    name: Secret scanning (Gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0              # FULL history: a secret deleted later is still leaked
+          persist-credentials: false
+      - name: Gitleaks (whole git history)
+        run: |
+          mkdir -p reports
+          for fmt in json sarif; do
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD:/repo" -w /repo "$GITLEAKS_IMAGE" \
+              git --no-banner --redact --exit-code 0 \
+              --report-format "$fmt" --report-path "reports/gitleaks.$fmt" /repo
+          done
+      - name: Upload Gitleaks SARIF
+        if: always() && hashFiles('reports/gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: reports/gitleaks.sarif
+          category: gitleaks
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-secrets
+          path: reports/
+          retention-days: 30
+
+  # ========================================================================= image
+  image:
+    name: Build image + Trivy image scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: |
+          docker build --build-arg APP_VERSION="${GITHUB_SHA::7}" -t webmail:ci .
+          docker image ls webmail:ci
+      - name: Trivy image scan (OS packages + Python packages + secrets in layers)
+        run: |
+          mkdir -p reports
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/reports:/reports" \
+            "$TRIVY_IMAGE" image --scanners vuln,secret \
+            --format json --output /reports/trivy-image.json webmail:ci
+          docker run --rm -v "$PWD/reports:/reports" "$TRIVY_IMAGE" convert \
+            --format sarif --output /reports/trivy-image.sarif /reports/trivy-image.json
+      - name: Upload Trivy image SARIF
+        if: always() && hashFiles('reports/trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: reports/trivy-image.sarif
+          category: trivy-image
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports-image
+          path: reports/
+          retention-days: 30
+
+  # ========================================================================= summary
+  summary:
+    name: Security summary
+    runs-on: ubuntu-24.04
+    needs: [sast, sca, secrets, image]
+    if: always()
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: reports-*
+          path: reports
+          merge-multiple: true
+      - name: Normalise findings and write the job summary
+        run: |
+          python3 security/findings.py reports | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 security/findings.py reports --json > reports/findings.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: security-findings
+          path: reports/findings.json
+          retention-days: 90

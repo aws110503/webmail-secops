@@ -1,0 +1,10 @@
+# Paths Semgrep does not scan (replaces Semgrep's defaults, so keep the basics)
+.git/
+.venv/
+**/__pycache__/
+tests/
+docs/
+demo/
+reports/
+# Rule test cases contain intentionally vulnerable code
+security/semgrep/

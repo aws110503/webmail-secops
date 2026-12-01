@@ -1,0 +1,26 @@
+# Dependabot: proactive SCA. Opens PRs when a dependency has a new version or a
+# known vulnerability; each PR then goes through the full CI + security gate.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      python-deps: { patterns: ["*"] }
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker          # base image in the Dockerfile
+    directory: /
+    schedule: { interval: weekly, day: monday }
+
+  - package-ecosystem: docker-compose  # images pinned in the compose files
+    directories: ["/deploy/webmail", "/deploy/observability"]
+    schedule: { interval: weekly, day: monday }
+    groups:
+      compose-images: { patterns: ["*"] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions: { patterns: ["*"] }
