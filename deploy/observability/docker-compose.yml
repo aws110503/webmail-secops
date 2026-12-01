@@ -31,7 +31,7 @@ services:
   # ------------------------------------------------------------- storage
   prometheus:
     <<: *common
-    image: prom/prometheus:v3.13.5          # LTS release
+    image: prom/prometheus:v3.16.0          # LTS release
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -45,7 +45,7 @@ services:
 
   loki:
     <<: *common
-    image: grafana/loki:3.7.4
+    image: grafana/loki:3.7.10
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./loki/loki.yml:/etc/loki/loki.yml:ro
@@ -53,7 +53,7 @@ services:
 
   # Tempo 2.10 images have no shell: a busybox init container fixes volume ownership
   tempo-init:
-    image: busybox:1.37.0
+    image: busybox:1.38.0
     user: root
     entrypoint: ["chown", "-R", "10001:10001", "/var/tempo"]
     volumes:
@@ -62,7 +62,7 @@ services:
 
   tempo:
     <<: *common
-    image: grafana/tempo:2.10.2
+    image: grafana/tempo:3.1.1
     command: ["-config.file=/etc/tempo/tempo.yml"]
     volumes:
       - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
@@ -89,7 +89,7 @@ services:
 
   node-exporter:
     <<: *common
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.13.1
     command:
       - --path.rootfs=/host
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|mnt/wsl.*|mnt/[a-z])($|/)
@@ -99,7 +99,7 @@ services:
 
   cadvisor:
     <<: *common
-    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
     privileged: true
     command:
       - --docker_only=true
@@ -115,12 +115,12 @@ services:
 
   nginx-exporter:
     <<: *common
-    image: nginx/nginx-prometheus-exporter:1.4.2
+    image: nginx/nginx-prometheus-exporter:1.5.0
     command: ["--nginx.scrape-uri=http://nginx:8081/stub_status"]
 
   blackbox-exporter:
     <<: *common
-    image: prom/blackbox-exporter:v0.27.0
+    image: prom/blackbox-exporter:v0.29.1
     command: ["--config.file=/etc/blackbox/blackbox.yml"]
     volumes:
       - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
@@ -128,7 +128,7 @@ services:
   # ------------------------------------------------------------- visualisation
   grafana:
     <<: *common
-    image: grafana/grafana:12.4.2
+    image: grafana/grafana:13.3.1
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in deploy/observability/.env}
