@@ -18,6 +18,7 @@ STATE_DIR="${STATE_DIR:-$HOME/.webmail-secops}"
 COMPOSE_DIR="$(cd "$(dirname "$0")/../webmail" && pwd)"
 export CERTS_DIR="${CERTS_DIR:-$STATE_DIR/certs}"
 HTTPS_PORT="${HTTPS_PORT:-443}"
+if [[ "$HTTPS_PORT" == "443" ]]; then BASE="https://localhost"; else BASE="https://localhost:${HTTPS_PORT}"; fi
 : "${SECRET_KEY:?SECRET_KEY is not set}" "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set}"
 
 mkdir -p "$STATE_DIR"
@@ -35,7 +36,7 @@ up() {  # $1 = image
 smoke_test() {
   local code
   for _ in $(seq 1 20); do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' "https://localhost:${HTTPS_PORT}/login" || true)
+    code=$(curl -sk -o /dev/null -w '%{http_code}' "$BASE/login" || true)
     [[ "$code" == "200" ]] && break
     sleep 3
   done
