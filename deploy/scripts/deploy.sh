@@ -24,6 +24,10 @@ if [[ "$HTTPS_PORT" == "443" ]]; then BASE="https://localhost"; else BASE="https
 mkdir -p "$STATE_DIR"
 CERT_DIR="$CERTS_DIR" bash "$COMPOSE_DIR/nginx/gen-cert.sh"   # no-op if it already exists
 
+# nginx renders its templates at start only: a new hash forces compose to recreate it
+NGINX_CONFIG_HASH="$(cat "$COMPOSE_DIR"/nginx/templates/* | sha256sum | cut -c1-12)"
+export NGINX_CONFIG_HASH
+
 compose() { docker compose -p webmail --project-directory "$COMPOSE_DIR" -f "$COMPOSE_DIR/docker-compose.yml" "$@"; }
 
 up() {  # $1 = image
@@ -42,6 +46,10 @@ smoke_test() {
   done
   echo "    login page        : HTTP $code"
   [[ "$code" == "200" ]] || return 1
+  # the running nginx config is the one in the repo (method allow-list, Step 7.1)
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X OPTIONS "$BASE/login" || true)
+  echo "    OPTIONS blocked   : HTTP $code (nginx config ${NGINX_CONFIG_HASH})"
+  [[ "$code" == "405" ]] || return 1
   # readiness = app + PostgreSQL + IMAP + SMTP, checked from inside the container
   compose exec -T app python3 -c "import urllib.request,sys,json; r=urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=5); print('    readiness         :', json.load(r)['status']); sys.exit(0 if r.status==200 else 1)" || return 1
   local running

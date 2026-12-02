@@ -33,6 +33,9 @@ services:
       LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-10r/m}
       SERVER_NAMES: ${SERVER_NAMES:-localhost webmail.local nginx 127.0.0.1}
       PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
+      # Templates are rendered only when the container starts. deploy.sh sets this to a
+      # hash of nginx/templates, so a config change makes compose recreate nginx.
+      NGINX_CONFIG_HASH: ${NGINX_CONFIG_HASH:-dev}
     volumes:
       - ./nginx/templates:/etc/nginx/templates:ro
       - ${CERTS_DIR:-./nginx/certs}:/etc/nginx/certs:ro   # CD pipeline: ~/.webmail-secops/certs
