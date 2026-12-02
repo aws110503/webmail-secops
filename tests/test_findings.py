@@ -28,7 +28,8 @@ def test_every_tool_is_normalised(tmp_path):
     _write(tmp_path, "gitleaks.json", [{"RuleID": "aws-access-token", "File": "a.py",
                                         "StartLine": 1, "Commit": "abc"}])
     findings, status = collect(tmp_path)
-    assert all(v == "ok" for v in status.values())
+    assert all(status[n] == "ok" for n in ("semgrep.json", "bandit.json", "pip-audit.json",
+                                           "trivy-fs.json", "trivy-image.json", "gitleaks.json"))
     by_tool = {f.tool: f for f in findings}
     assert by_tool["semgrep"].severity == "HIGH" and by_tool["semgrep"].category == "sast"
     assert by_tool["bandit"].severity == "HIGH"
@@ -45,4 +46,19 @@ def test_missing_and_empty_reports(tmp_path):
     assert findings == []
     assert status["gitleaks.json"] == "ok" and status["semgrep.json"] == "missing"
     md = markdown_summary(findings, status)
-    assert "No findings" in md and "Reports not available" in md
+    assert "No findings" in md and "| gitleaks |" in md and "| semgrep |" not in md
+
+
+def test_zap_report(tmp_path):
+    _write(tmp_path, "zap.json", {"site": [{"@name": "https://nginx", "alerts": [
+        {"pluginid": "40012", "alert": "Cross Site Scripting (Reflected)", "riskcode": "3",
+         "instances": [{"uri": "https://nginx/mail/inbox?q=x", "method": "GET"},
+                       {"uri": "https://nginx/contacts/", "method": "POST"}]},
+        {"pluginid": "10063", "alert": "Permissions Policy Header Not Set", "riskcode": "1",
+         "instances": [{"uri": "https://nginx/login"}]}]}]})
+    findings, status = collect(tmp_path)
+    assert status["zap.json"] == "ok"
+    xss = [f for f in findings if f.rule == "40012"][0]
+    assert (xss.tool, xss.category, xss.severity) == ("zap", "dast", "HIGH")
+    assert xss.location == "https://nginx/mail/inbox?q=x (+1 more)"
+    assert [f.severity for f in findings if f.rule == "10063"] == ["LOW"]

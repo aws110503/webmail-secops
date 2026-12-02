@@ -1,0 +1,4 @@
+# actionlint configuration: custom label of our self-hosted runner (WSL test machine)
+self-hosted-runner:
+  labels:
+    - webmail-test

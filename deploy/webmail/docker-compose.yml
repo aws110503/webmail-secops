@@ -35,7 +35,7 @@ services:
       PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
     volumes:
       - ./nginx/templates:/etc/nginx/templates:ro
-      - ./nginx/certs:/etc/nginx/certs:ro
+      - ${CERTS_DIR:-./nginx/certs}:/etc/nginx/certs:ro   # CD pipeline: ~/.webmail-secops/certs
     depends_on:
       app: { condition: service_healthy }
     healthcheck:

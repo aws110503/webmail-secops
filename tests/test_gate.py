@@ -141,3 +141,26 @@ def test_repository_policy_and_exceptions_are_valid():
     exc = gate.load_exceptions(POLICY.parent / "exceptions.yml", 90)
     assert all(not e.problems for e in exc)
     assert set(policy["categories"]) == {"secrets", "sast", "sca", "image", "misconfig", "dast"}
+
+
+def _zap(tmp_path, riskcode):
+    (tmp_path / "zap.json").write_text(json.dumps({"site": [{"@name": "https://nginx", "alerts": [
+        {"pluginid": "40012", "alert": "XSS", "riskcode": riskcode,
+         "instances": [{"uri": "https://nginx/x"}]}]}]}))
+    return tmp_path
+
+
+def test_dast_stage_only_requires_the_zap_report(tmp_path):
+    code, res = run(_zap(tmp_path, "2"), extra=["--require", "zap.json"])   # Medium -> warn
+    assert code == 0 and res["missing_reports"] == []
+    assert res["results"][0]["decision"] == "warn"
+
+
+def test_dast_high_blocks(tmp_path):
+    code, _ = run(_zap(tmp_path, "3"), extra=["--require", "zap.json"])
+    assert code == 1
+
+
+def test_dast_stage_without_report_blocks(tmp_path):
+    code, res = run(tmp_path, extra=["--require", "zap.json"])
+    assert code == 1 and res["missing_reports"] == ["zap.json"]

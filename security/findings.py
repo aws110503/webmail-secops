@@ -120,6 +120,20 @@ def parse_gitleaks(data) -> list[Finding]:
             for r in (data or [])]
 
 
+def parse_zap(data) -> list[Finding]:
+    """OWASP ZAP traditional JSON report (-J). One finding per alert type and site."""
+    risk = {"3": "HIGH", "2": "MEDIUM", "1": "LOW", "0": "INFO"}
+    out = []
+    for site in (data or {}).get("site", []) or []:
+        for a in site.get("alerts", []) or []:
+            inst = a.get("instances") or [{}]
+            first = inst[0].get("uri", site.get("@name", ""))
+            more = f" (+{len(inst) - 1} more)" if len(inst) > 1 else ""
+            out.append(Finding("zap", "dast", f"{a.get('pluginid', '?')}", risk.get(str(a.get("riskcode")), "INFO"),
+                               a.get("alert") or a.get("name", ""), f"{first}{more}", True))
+    return out
+
+
 # report file name -> parser
 PARSERS = {
     "semgrep.json": parse_semgrep,
@@ -128,6 +142,7 @@ PARSERS = {
     "trivy-fs.json": lambda d: parse_trivy(d, "trivy-fs"),
     "trivy-image.json": lambda d: parse_trivy(d, "trivy-image"),
     "gitleaks.json": parse_gitleaks,
+    "zap.json": parse_zap,
 }
 
 
@@ -153,18 +168,23 @@ def collect(reports_dir: Path) -> tuple[list[Finding], dict[str, str]]:
 
 
 def markdown_summary(findings: list[Finding], status: dict[str, str]) -> str:
-    tools = ["semgrep", "bandit", "pip-audit", "trivy-fs", "gitleaks", "trivy-image"]
+    tools = ["semgrep", "bandit", "pip-audit", "trivy-fs", "gitleaks", "trivy-image", "zap"]
     lines = ["## 🔐 Security scan summary", "",
              "| Tool | Category | " + " | ".join(s.title() for s in SEVERITIES) + " | Total |",
              "|---|---|" + "---:|" * (len(SEVERITIES) + 1)]
+    report_of = {"semgrep": "semgrep.json", "bandit": "bandit.json", "pip-audit": "pip-audit.json",
+                 "trivy-fs": "trivy-fs.json", "trivy-image": "trivy-image.json",
+                 "gitleaks": "gitleaks.json", "zap": "zap.json"}
     for tool in tools:
+        if status.get(report_of[tool]) != "ok":
+            continue
         fs = [f for f in findings if f.tool == tool]
         cats = ", ".join(sorted({f.category for f in fs})) or "-"
         counts = [sum(f.severity == s for f in fs) for s in SEVERITIES]
         cells = [f"**{c}**" if c and s in ("CRITICAL", "HIGH") else str(c)
                  for c, s in zip(counts, SEVERITIES)]
         lines.append(f"| {tool} | {cats} | " + " | ".join(cells) + f" | {len(fs)} |")
-    missing = [n for n, st in status.items() if st != "ok"]
+    missing = [n for n, st in status.items() if st == "unreadable"]
     if missing:
         lines += ["", f"⚠️ Reports not available: {', '.join(missing)}"]
     top = sorted(findings, key=lambda f: SEVERITIES.index(f.severity))[:15]

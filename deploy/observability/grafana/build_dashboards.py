@@ -60,7 +60,7 @@ NEUTRAL = thresholds(("text", None))
 
 
 def stat(L, title, expr, unit="short", th=NEUTRAL, w=4, h=4, desc="", decimals=None,
-         text_mode="auto", legend="", graph=True, instant=False):
+         text_mode="auto", legend="", graph=True, instant=False, mappings=None):
     p = {
         "id": L.pid(), "type": "stat", "title": title, "description": desc,
         "gridPos": L.place(w, h), "datasource": PROM,
@@ -74,20 +74,24 @@ def stat(L, title, expr, unit="short", th=NEUTRAL, w=4, h=4, desc="", decimals=N
     }
     if decimals is not None:
         p["fieldConfig"]["defaults"]["decimals"] = decimals
+    if mappings:
+        p["fieldConfig"]["defaults"]["mappings"] = mappings
     return p
 
 
 def ts(L, title, targets, unit="short", w=12, h=8, desc="", stack=False, min0=True,
-       th=None, show_thresholds=False):
+       th=None, show_thresholds=False, ds=None, bars=False):
     """targets: list of (expr, legendFormat)."""
     multi = len(targets) > 1 or any("{{" in lf for _, lf in targets)
     custom = {"lineWidth": 2, "fillOpacity": 8, "showPoints": "never",
               "spanNulls": True, "axisSoftMin": 0 if min0 else None,
               "stacking": {"mode": "normal" if stack else "none", "group": "A"},
               "thresholdsStyle": {"mode": "dashed" if show_thresholds else "off"}}
+    if bars:
+        custom.update(drawStyle="bars", fillOpacity=70, lineWidth=1)
     return {
         "id": L.pid(), "type": "timeseries", "title": title, "description": desc,
-        "gridPos": L.place(w, h), "datasource": PROM,
+        "gridPos": L.place(w, h), "datasource": ds or PROM,
         "targets": [{"refId": chr(65 + i), "expr": e, "legendFormat": lf}
                     for i, (e, lf) in enumerate(targets)],
         "fieldConfig": {"defaults": {"unit": unit, "custom": custom,
@@ -148,11 +152,23 @@ def dashboard(uid, title, tags, panels, desc, refresh="10s", time_from="now-1h")
         "timezone": "browser", "editable": False, "graphTooltip": 1,  # shared crosshair
         "refresh": refresh, "schemaVersion": 39, "version": 1,
         "time": {"from": time_from, "to": "now"},
-        "templating": {"list": []}, "annotations": {"list": []}, "links": [
+        "templating": {"list": []}, "annotations": {"list": [DEPLOY_ANNOTATION]}, "links": [
             {"title": "Webmail dashboards", "type": "dashboards", "tags": ["webmail"],
              "asDropdown": True, "includeVars": False, "keepTime": True}],
         "panels": panels,
     }
+
+
+# Vertical marker on every time series each time the CD pipeline deploys a version
+DEPLOY_ANNOTATION = {
+    "name": "Deployments", "datasource": PROM, "enable": True, "iconColor": "#8AB8FF",
+    "expr": "changes(webmail_deployment_timestamp_seconds[2m]) > 0", "step": "30s",
+    "titleFormat": "Deployed {{version}}", "tagKeys": "version", "useValueForTime": False,
+}
+
+PASS_FAIL = [{"type": "value", "options": {
+    "1": {"text": "PASSED", "color": "green", "index": 0},
+    "0": {"text": "BLOCKED", "color": "red", "index": 1}}}]
 
 
 # --------------------------------------------------------------------------- expressions
@@ -322,10 +338,84 @@ def infrastructure():
                      "Host, containers and the monitoring stack itself.", refresh="15s")
 
 
+# --------------------------------------------------------------------------- dashboard 3
+F = "webmail_security_findings"
+
+
+def security():
+    L = Layout()
+    P = []
+    P.append(row(L, "Pipeline decision (last run on main)"))
+    P += [
+        stat(L, "Security gate", 'max(webmail_security_gate_passed{job="security_gate"})',
+             graph=False, mappings=PASS_FAIL, th=thresholds(("red", None), ("green", 1)),
+             desc="Static checks of the last pipeline run on main (SAST, SCA, secrets, image)."),
+        stat(L, "DAST gate", 'max(webmail_security_gate_passed{job="dast"})',
+             graph=False, mappings=PASS_FAIL, th=thresholds(("red", None), ("green", 1)),
+             desc="OWASP ZAP scan of the deployed application. BLOCKED = automatic rollback."),
+        stat(L, "Blocking findings", f'sum({F}{{decision="block"}}) or vector(0)', decimals=0,
+             graph=False, th=GREEN_GOOD_LOW(1, 1)),
+        stat(L, "Accepted risks", f'sum({F}{{decision="accepted"}}) or vector(0)', decimals=0,
+             graph=False, th=GREEN_GOOD_LOW(1, 5),
+             desc="Findings let through by an exception in security/exceptions.yml."),
+        stat(L, "Active exceptions", 'max(webmail_security_exceptions_active) or vector(0)',
+             decimals=0, graph=False, th=GREEN_GOOD_LOW(1, 5)),
+        stat(L, "Last deployment", "max(webmail_deployment_timestamp_seconds) * 1000",
+             unit="dateTimeFromNow", graph=False,
+             desc="Time of the last successful deployment by the CD pipeline."),
+    ]
+
+    P.append(row(L, "Findings by source"))
+    P += [
+        {"id": L.pid(), "type": "bargauge", "title": "Open findings by tool and severity",
+         "description": "Last pipeline run. Image = OS packages of the container image.",
+         "gridPos": L.place(12, 9), "datasource": PROM,
+         "targets": [{"refId": "A", "instant": True, "range": False, "legendFormat": "{{tool}} · {{severity}}",
+                      "expr": f'sort_desc(sum by (tool, severity) ({F}) > 0)'}],
+         "fieldConfig": {"defaults": {"unit": "short", "decimals": 0,
+                                      "color": {"mode": "fixed", "fixedColor": "#8AB8FF"}},
+                         "overrides": []},
+         "options": {"orientation": "horizontal", "displayMode": "basic", "showUnfilled": True,
+                     "valueMode": "text", "namePlacement": "left",
+                     "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}}},
+        ts(L, "Findings over time by severity",
+           [(f'sum by (severity) ({F}{{job="security_gate"}})', "{{severity}}")], w=12, h=9,
+           desc="One step per pipeline run: shows whether the security debt grows or shrinks."),
+        ts(L, "DAST alerts by risk (OWASP ZAP)",
+           [(f'sum by (severity) ({F}{{job="dast"}})', "{{severity}}")], w=12, bars=True,
+           desc="Alerts raised by ZAP against the running application."),
+        ts(L, "Decisions over time",
+           [(f'sum by (decision) ({F}{{job="security_gate"}})', "{{decision}}")], w=12,
+           desc="block = fails the gate, warn = visible but tolerated, report = metrics only."),
+    ]
+
+    P.append(row(L, "Runtime security signals (live, from logs and metrics)"))
+    P += [
+        ts(L, "Failed logins per minute",
+           [("sum(rate(webmail_logins_total{result=\"failure\"}[$__rate_interval])) * 60", "failed")],
+           w=8, desc="A spike = password guessing / credential stuffing."),
+        ts(L, "Nginx 429 (rate-limited) per minute",
+           [('sum(count_over_time({service="nginx", status_class="4xx"} |= "\\"status\\":429" [1m]))',
+             "429")], w=8, ds=LOKI, desc="Brute-force protection kicking in (LOGIN_RATE_LIMIT)."),
+        ts(L, "Rejected host names (421) and CSRF failures",
+           [('sum(count_over_time({service="nginx"} |= "\\"status\\":421" [1m]))', "421 unknown host"),
+            ('sum(count_over_time({service="app", logger="webmail.audit"} |= "csrf_rejected" [1m]))',
+             "CSRF rejected")], w=8, ds=LOKI,
+           desc="Host-header attacks and forged form submissions (ZAP produces some during scans)."),
+        logs(L, "Security events (audit trail: failures only)",
+             '{service="app", logger="webmail.audit"} |~ "\\"success\\": false|csrf_rejected"', h=9),
+    ]
+    return dashboard("webmail-security", "Webmail - Security posture",
+                     ["webmail", "security"], P,
+                     "Security gate, DAST, accepted risks and live attack signals.", refresh="30s",
+                     time_from="now-24h")
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     for name, build in (("webmail-performance", performance),
-                        ("webmail-infrastructure", infrastructure)):
+                        ("webmail-infrastructure", infrastructure),
+                        ("webmail-security", security)):
         path = OUT / f"{name}.json"
         path.write_text(json.dumps(build(), indent=2) + "\n")
         print(f"wrote {path}")

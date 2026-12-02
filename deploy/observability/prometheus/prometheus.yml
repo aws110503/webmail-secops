@@ -70,6 +70,13 @@ scrape_configs:
         labels: { probe: tls_port }
     relabel_configs: *blackbox_relabel
 
+  # ---------------------------------------------------------------- CI/CD pipeline results
+  # security gate + DAST findings and deployments, pushed by the self-hosted runner
+  - job_name: pushgateway
+    honor_labels: true             # keep the job="security_gate|dast|deployment" label pushed by CI
+    static_configs:
+      - targets: ["pushgateway:9091"]
+
   # ---------------------------------------------------------------- the monitoring stack itself
   - job_name: prometheus
     static_configs:
