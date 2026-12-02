@@ -196,6 +196,8 @@ def main(argv=None) -> int:
     ap.add_argument("--json", type=Path)
     ap.add_argument("--metrics", type=Path)
     ap.add_argument("--today", type=date.fromisoformat, default=date.today())
+    ap.add_argument("--require", help="comma-separated reports required for THIS stage "
+                    "(overrides policy.required_reports), e.g. --require zap.json for DAST")
     args = ap.parse_args(argv)
 
     try:
@@ -209,7 +211,8 @@ def main(argv=None) -> int:
 
     findings, status = collect(args.reports_dir)
     results = evaluate(findings, policy, exceptions, args.today)
-    required = policy.get("required_reports", [])
+    required = ([r.strip() for r in args.require.split(",") if r.strip()] if args.require
+                else policy.get("required_reports", []))
     missing = [n for n in required if status.get(n) != "ok"]
     passed = not missing and not any(r.decision == "block" for r in results)
 

@@ -20,7 +20,22 @@
     "list": []
   },
   "annotations": {
-    "list": []
+    "list": [
+      {
+        "name": "Deployments",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "enable": true,
+        "iconColor": "#8AB8FF",
+        "expr": "changes(webmail_deployment_timestamp_seconds[2m]) > 0",
+        "step": "30s",
+        "titleFormat": "Deployed {{version}}",
+        "tagKeys": "version",
+        "useValueForTime": false
+      }
+    ]
   },
   "links": [
     {

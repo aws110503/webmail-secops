@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Generates a self-signed TLS certificate for the test environment.
-# Usage: ./nginx/gen-cert.sh   (run from deploy/webmail)
+# Usage: ./nginx/gen-cert.sh            -> deploy/webmail/nginx/certs
+#        CERT_DIR=/some/dir ./gen-cert.sh  -> custom folder (used by the CD pipeline)
 set -euo pipefail
-DIR="$(cd "$(dirname "$0")" && pwd)/certs"
+DIR="${CERT_DIR:-$(cd "$(dirname "$0")" && pwd)/certs}"
 mkdir -p "$DIR"
 if [[ -f "$DIR/webmail.crt" && "${1:-}" != "--force" ]]; then
   echo "Certificate already exists in $DIR (use --force to regenerate)"; exit 0
