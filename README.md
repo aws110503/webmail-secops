@@ -19,7 +19,7 @@ See [`docs/01-architecture.md`](docs/01-architecture.md).
 | 5 | CI: tests, SAST, SCA, secrets, image build & scan | ✅ |
 | 6 | Security gate, risk exceptions, distroless image, publish to GHCR, branch protection | ✅ |
 | 7 | CD to test (self-hosted runner), authenticated ZAP DAST, rollback, security dashboard | ✅ |
-| 8 | k6 load tests + performance/UX dashboards | ⏳ |
+| 8 | k6 load tests + performance/UX dashboards ([docs](docs/08-load-testing.md)) | 🚧 |
 | 9 | Alerting, anomaly detection, notifications | ⏳ |
 | 10 | Demo scripts, final documentation, presentation | ⏳ |
 

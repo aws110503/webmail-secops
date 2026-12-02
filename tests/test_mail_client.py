@@ -21,11 +21,13 @@ class FakeConn:
         self.logout_error = logout_error
         self.uid_error = uid_error
         self.shut = False
+        self.commands = []
 
     def select(self, *a, **k):
         return "OK", [b"1"]
 
     def uid(self, command, *args):
+        self.commands.append((command, *args))
         if self.uid_error:
             raise self.uid_error
         if command == "SEARCH":
@@ -93,3 +95,42 @@ def test_read_route_never_500_on_backend_drop(logged_in, monkeypatch):
         raise MailError("IMAP error: socket error: EOF")
     monkeypatch.setattr(FakeMailClient, "get_message", boom)
     assert logged_in.get("/mail/inbox/1").status_code == 404
+
+
+# ----------------------------------------------------------------------------- Step 8
+from app.mail_client import _parse_header_fetch  # noqa: E402
+
+
+def hdr(subject):
+    return f"From: bob@webmail.local\r\nSubject: {subject}\r\n\r\n".encode()
+
+
+def test_list_uses_one_batched_fetch(monkeypatch):
+    """N messages = 1 FETCH round trip (was N): the Step 8 bottleneck."""
+    conn = FakeConn(fetch=[
+        (b"1 (UID 1 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {50}", hdr("old")),
+        b")",
+        (b"2 (UID 2 FLAGS () BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {50}", hdr("new")),
+        b")",
+    ])
+    msgs = client_with(monkeypatch, conn).list_messages("inbox")
+    fetches = [c for c in conn.commands if c[0] == "FETCH"]
+    assert len(fetches) == 1 and fetches[0][1] == "1,2"
+    assert [(m.uid, m.subject, m.seen) for m in msgs] == [("2", "new", False), ("1", "old", True)]
+
+
+def test_parse_flags_after_the_literal():
+    # some servers send FLAGS after the header literal
+    data = [(b"7 (UID 42 BODY[HEADER.FIELDS (SUBJECT)] {20}", hdr("x")), b" FLAGS (\\Seen))"]
+    assert _parse_header_fetch(data) == [("42", "\\Seen", hdr("x"))]
+
+
+def test_parse_skips_items_without_uid_or_literal():
+    data = [b"* 3 EXPUNGE", (b"1 (FLAGS ()) {5}", b"xxxxx"), b")", None]
+    assert _parse_header_fetch(data) == []
+
+
+def test_empty_folder_sends_no_fetch(monkeypatch):
+    conn = FakeConn()
+    monkeypatch.setattr(conn, "uid", lambda command, *a: ("OK", [b""]))
+    assert client_with(monkeypatch, conn).list_messages("inbox") == []

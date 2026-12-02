@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import email
 import imaplib
+import re
 import smtplib
 import time
 from contextlib import contextmanager
@@ -90,6 +91,32 @@ def _fetch_item(msg_data) -> tuple | None:
         if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
             return item
     return None
+
+
+_UID_RE = re.compile(rb"\bUID (\d+)")
+_FLAGS_RE = re.compile(rb"\bFLAGS \(([^)]*)\)")
+LIST_ITEMS = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)])"
+
+
+def _parse_header_fetch(msg_data) -> list[tuple[str, str, bytes]]:
+    """Parse the answer to ONE batched FETCH: [(uid, flags, header bytes), ...].
+
+    Each message comes as (envelope, literal) followed by b")"; depending on the
+    server, FLAGS is in the envelope or in the bytes item right after the literal."""
+    out = []
+    items = list(msg_data or [])
+    for i, item in enumerate(items):
+        if not (isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes)):
+            continue
+        envelope = item[0]
+        tail = items[i + 1] if i + 1 < len(items) and isinstance(items[i + 1], bytes) else b""
+        uid = _UID_RE.search(envelope) or _UID_RE.search(tail)
+        if not uid:
+            continue
+        flags = _FLAGS_RE.search(envelope) or _FLAGS_RE.search(tail)
+        out.append((uid.group(1).decode(), flags.group(1).decode(errors="replace") if flags else "",
+                    item[1]))
+    return out
 
 
 class _Timed:
@@ -185,22 +212,25 @@ class MailClient:
                     typ, data = conn.uid("SEARCH", None, "ALL")
                 if typ != "OK":
                     raise MailError("IMAP SEARCH failed")
-                uids = data[0].split()[-limit:][::-1]
+                uids = data[0].split()[-limit:]
                 span.set_attribute("mail.count", len(uids))
+                if not uids:
+                    return []
+                # ONE round trip for the whole page instead of one FETCH per message
+                # (Step 8: each IMAP round trip costs ~44 ms against GreenMail, so the
+                # per-message loop made a 24-message inbox take 1.2 s).
+                typ, msg_data = conn.uid("FETCH", b",".join(uids).decode(), LIST_ITEMS)
+                if typ != "OK":
+                    raise MailError("IMAP FETCH failed")
                 messages = []
-                for uid in uids:
-                    typ, msg_data = conn.uid(
-                        "FETCH", uid, "(FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)])")
-                    item = _fetch_item(msg_data) if typ == "OK" else None
-                    if item is None:            # e.g. deleted between SEARCH and FETCH
-                        continue
-                    flags = item[0].decode(errors="replace")
-                    hdr = email.message_from_bytes(item[1])
+                for uid, flags, raw in _parse_header_fetch(msg_data):
+                    hdr = email.message_from_bytes(raw)
                     messages.append(Message(
-                        uid=uid.decode(), sender=_decode(hdr["From"]), to=_decode(hdr["To"]),
+                        uid=uid, sender=_decode(hdr["From"]), to=_decode(hdr["To"]),
                         subject=_decode(hdr["Subject"]) or "(no subject)",
                         date=_fmt_date(hdr["Date"]), seen="\\Seen" in flags))
-                return messages
+                # messages deleted between SEARCH and FETCH are simply absent
+                return sorted(messages, key=lambda m: int(m.uid), reverse=True)
 
     def _fetch_raw(self, folder: str, uid: str, mark_seen: bool) -> email.message.Message:
         if not uid.isdigit():
