@@ -1123,7 +1123,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "In-flight requests",
-      "description": "3 Gunicorn workers x 4 threads = 12: above that, requests queue.",
+      "description": "Requests being processed. 3 Gunicorn workers x 12 threads = 36: when this line is flat at the thread count, new requests wait in Gunicorn's queue, which the app's own latency histogram cannot see (only k6 does).",
       "gridPos": {
         "x": 16,
         "y": 26,

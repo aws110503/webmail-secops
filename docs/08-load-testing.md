@@ -18,7 +18,7 @@ flowchart LR
 | Piece | File | What it does |
 |---|---|---|
 | Script | `loadtest/k6/webmail.js` | Realistic users: log in once (CSRF token + Referer like a browser), then loop: inbox → read a mail → search / sent / contacts / compose and send, with think time. 5 % log out and back in |
-| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **gate** 10 users × 1 min (pipeline) · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min (breaking point) |
+| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **gate** 10 users × 1 min (pipeline) · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min · **breakpoint** +20 users/min up to 400, stopped automatically at > 5 % errors or p95 > 2 s (capacity) |
 | SLOs | same file, `thresholds` | errors < 1 %, p95 < 500 ms, inbox p95 < 800 ms, send p95 < 1 s, checks > 99 %. k6 exits with **99** if one is missed |
 | Runner | `loadtest/run-k6.sh` | Hardened `docker run` of `grafana/k6` on the `monitoring` network: targets `https://nginx`, pushes to `http://prometheus:9090/api/v1/write`, tags the run with a `testid`, keeps the text summary in `loadtest/results/` |
 | Dashboard | `webmail-loadtest.json` | **Load test (k6)**: VUs, request rate, failed %, p95 by page (client side) next to server p95 by endpoint, IMAP/SMTP p95, app CPU and RAM vs their limits, in-flight requests, CPU by container |
@@ -137,3 +137,31 @@ Reading:
 * The medians match the round-trip model exactly: list = 4 round trips × 44 ms ≈ 180 ms, read = 3 × 44 ms ≈ 135 ms. Latency is **set by the mail server's fixed cost per round trip, not by the load**.
 * p95 is only about 10 % above the median and p99 about 40 %, **from 20 to 60 users**: the platform is not saturated at 3× the expected peak.
 * Without the fix, every folder page would cost (3 + N) round trips: 1.2 s for 24 messages and about 2.3 s for a full page of 50, far above the 800 ms SLO. The batched FETCH is what keeps the mailbox pages inside it.
+
+### Capacity: breakpoint test
+
+Profile `breakpoint` (`20261202-2257-breakpoint`): +20 users per minute, stopped automatically after 11 min, at 221 users, when the cumulative p95 crossed 2 s.
+
+Server side, minute by minute (Prometheus):
+
+| Time | Users | Server req/s | In-flight (max) | App CPU | GreenMail CPU | Host CPU | Server p95 | IMAP list p50 |
+|---|---|---|---|---|---|---|---|---|
+| 22:59 | 41 | 12 | 5 | 12 % | 11 % | 11 % | 231 ms | 155 ms |
+| 23:01 | 81 | 26 | 7 | 23 % | 28 % | 20 % | 239 ms | 156 ms |
+| 23:03 | 121 | 40 | 8 | 33 % | 52 % | 28 % | 242 ms | 157 ms |
+| 23:05 | 161 | 49 | 10 | 32 % | 56 % | 36 % | 249 ms | 158 ms |
+| 23:06 | 181 | 52 | **12** | 33 % | 92 % | 39 % | 252 ms | 157 ms |
+| 23:07 | 201 | **58** | 11 | 26 % | 108 % | 44 % | 258 ms | 159 ms |
+| 23:08 | 221 | 56 | 11 | 24 % | 126 % | 46 % | 254 ms | 158 ms |
+
+Client side (k6): median 192 ms (unchanged), but p90 1.54 s, p95 2.02 s, p99 2.71 s. Only **1 error in 23,437 requests**.
+
+**Diagnosis: the Gunicorn thread pool is the bottleneck.**
+
+* From about 160 users, **throughput stops growing** (49 → 58 → 56 req/s) while users keep coming.
+* **In-flight requests reach 12**, which is exactly 3 workers × 4 threads.
+* **The app's own p95 stays at about 250 ms** and the IMAP time stays flat at 157 ms, but k6 sees 2 s. The missing time is spent **waiting in Gunicorn's queue** for a free thread, before the app's latency histogram starts counting. Only an outside-in measurement (k6, or the blackbox probe) can see it.
+* Not the CPU: app CPU at most 34 % of its 1-core limit, host at 46 %. Not GreenMail: its latency is flat, even though its CPU climbs.
+* Little's law confirms it: max throughput = threads / time per request = 12 / ~0.2 s ≈ **60 req/s**, and the measured plateau is 56–58 req/s.
+
+Each request spends most of its ~200 ms *waiting* for IMAP, not computing, so capacity is set by how many requests can wait at the same time. **Tuning:** `GUNICORN_THREADS` 4 → **12** per worker (36 threads; the SQLAlchemy pool of 5 + 10 overflow per worker is enough). Expected ceiling about 36 / 0.2 ≈ 180 req/s, unless the next limit comes first: the app's 1-core CPU (34 % at 58 req/s points to about 170 req/s) or GreenMail's CPU.

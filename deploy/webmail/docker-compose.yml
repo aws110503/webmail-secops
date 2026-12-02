@@ -69,6 +69,10 @@ services:
       DATABASE_URL: postgresql+psycopg://webmail:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/webmail
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+      # Requests are I/O-bound (~180 ms waiting for IMAP, little CPU): threads, not
+      # processes, set the capacity. Step 8 breakpoint: 3 x 4 = 12 threads saturated at
+      # ~55 req/s (Little's law: 12 / 0.2 s). 3 x 12 = 36 threads.
+      GUNICORN_THREADS: ${GUNICORN_THREADS:-12}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     read_only: true            # immutable container filesystem
     tmpfs: ["/tmp"]            # Prometheus multiprocess files live here

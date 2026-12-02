@@ -484,7 +484,9 @@ def loadtest():
            th=GREEN_GOOD_LOW(80, 95), show_thresholds=True,
            desc="Above 100 % the kernel kills the container (OOM)."),
         ts(L, "In-flight requests", [("sum(webmail_http_requests_in_progress)", "in flight")],
-           w=8, desc="3 Gunicorn workers x 4 threads = 12: above that, requests queue."),
+           w=8, desc="Requests being processed. 3 Gunicorn workers x 12 threads = 36: when this "
+                  "line is flat at the thread count, new requests wait in Gunicorn's queue, "
+                  "which the app's own latency histogram cannot see (only k6 does)."),
         ts(L, "CPU by service (cores)",
            [(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{WEBMAIL}}}[{RATE}]))",
              f"{{{{{SVC}}}}}")], desc="Which container burns the CPU: app, nginx, greenmail, postgres."),
