@@ -5,7 +5,7 @@
 // user journey with think time: inbox -> read a mail -> (search | sent | contacts
 // | compose+send) and occasionally logs out and back in.
 //
-//   PROFILE=smoke|load|stress   (default smoke)  - see PROFILES below
+//   PROFILE=smoke|gate|load|stress   (default smoke)  - see PROFILES below
 //   BASE_URL=https://nginx                         - through Nginx, on the monitoring network
 //
 // Run it with loadtest/run-k6.sh, which also streams the metrics to Prometheus.
@@ -21,6 +21,11 @@ const USERS = [['alice', 'alice123'], ['bob', 'bob123'], ['carol', 'carol123']];
 const PROFILES = {
   // 2 users for 1 minute: does the script work, is the app up?
   smoke: { executor: 'constant-vus', vus: 2, duration: '1m' },
+  // pipeline load gate: 10 users for ~1 minute, after every deployment (CD)
+  gate: {
+    executor: 'ramping-vus', startVUs: 0, gracefulRampDown: '10s',
+    stages: [{ duration: '15s', target: 10 }, { duration: '45s', target: 10 }],
+  },
   // expected peak: 20 concurrent users for 5 minutes
   load: {
     executor: 'ramping-vus', startVUs: 0, gracefulRampDown: '30s',

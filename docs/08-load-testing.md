@@ -18,7 +18,7 @@ flowchart LR
 | Piece | File | What it does |
 |---|---|---|
 | Script | `loadtest/k6/webmail.js` | Realistic users: log in once (CSRF token + Referer like a browser), then loop: inbox → read a mail → search / sent / contacts / compose and send, with think time. 5 % log out and back in |
-| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min (breaking point) |
+| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **gate** 10 users × 1 min (pipeline) · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min (breaking point) |
 | SLOs | same file, `thresholds` | errors < 1 %, p95 < 500 ms, inbox p95 < 800 ms, send p95 < 1 s, checks > 99 %. k6 exits with **99** if one is missed |
 | Runner | `loadtest/run-k6.sh` | Hardened `docker run` of `grafana/k6` on the `monitoring` network: targets `https://nginx`, pushes to `http://prometheus:9090/api/v1/write`, tags the run with a `testid`, keeps the text summary in `loadtest/results/` |
 | Dashboard | `webmail-loadtest.json` | **Load test (k6)**: VUs, request rate, failed %, p95 by page (client side) next to server p95 by endpoint, IMAP/SMTP p95, app CPU and RAM vs their limits, in-flight requests, CPU by container |
@@ -29,6 +29,24 @@ Design choices:
 * **No `url` tag**: `/mail/inbox/<uid>` would create one Prometheus series per message. Pages are grouped by a `name` tag (`inbox`, `read`, `send`...).
 * **Client and server views side by side**: k6's p95 is cumulative since the start of the test, so it reacts slowly; the server histogram shows the exact minute latency degrades.
 * **One login per virtual user**: the Nginx brute-force limit (`LOGIN_RATE_LIMIT`, 600 r/min in the test environment) is respected. A 429 makes the user wait and retry instead of failing the test.
+
+## Load gate in the pipeline
+
+Performance is checked like security: after the DAST gate, the CD job runs the k6 profile **`gate`** (10 users, 1 minute, through Nginx/TLS, with the same SLOs as the load test).
+
+```mermaid
+flowchart LR
+  D[Deploy to test<br/>smoke test] --> Z[ZAP scan] --> DG{{DAST gate}}
+  DG -->|blocked| RB[↩ rollback]
+  DG -->|passed| K[k6 gate profile<br/>10 users · 1 min] --> LG{{Load gate<br/>all SLOs met?}}
+  LG -->|k6 exit 99| RB
+  LG -->|exit 0| PR[✅ promote last-good-image]
+```
+
+* k6 exits with **99** when a threshold (SLO) is missed. The step records it, writes the THRESHOLDS block into the run summary (**📈 Load gate: k6**) and pushes `webmail_load_gate_passed` to the Pushgateway (dashboard *Load test*, top row).
+* **Promotion needs both gates.** If either blocks, the previous good image is redeployed and the summary says which gate blocked.
+* Each run is tagged `testid=ci-<run number>-gate`, so it can be selected in the *Load test* dashboard like a manual run.
+* Example of what it catches: reintroducing the per-message `FETCH` loop makes the inbox cost (3 + N) × 44 ms. With 31 messages that is about 1.5 s, so the `inbox p95 < 800 ms` SLO fails and the release is rolled back.
 
 ## Run it
 

@@ -433,7 +433,7 @@ jobs:
 
   # ========================================================================= DAST
   dast:
-    name: DAST (OWASP ZAP)
+    name: DAST + load gate (ZAP, k6)
     runs-on: [self-hosted, linux, webmail-test]
     needs: [deploy]
     if: needs.deploy.result == 'success'
@@ -476,6 +476,25 @@ jobs:
             cat reports-dast/dast-gate.md
           } >> "$GITHUB_STEP_SUMMARY"
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+      - name: Load gate (k6, same SLOs as the load test)
+        id: load
+        if: steps.gate.outputs.exit_code == '0'      # no point load-testing a release that is rolled back
+        run: |
+          set +e
+          TESTID="ci-${GITHUB_RUN_NUMBER}-gate" loadtest/run-k6.sh gate > reports-dast/k6-gate.txt 2>&1
+          code=$?
+          set -e
+          passed=$([[ "$code" == "0" ]] && echo 1 || echo 0)
+          printf '# TYPE webmail_load_gate_passed gauge\nwebmail_load_gate_passed %s\n' "$passed" \
+            > reports-dast/load-metrics.prom
+          {
+            echo "## 📈 Load gate: k6"
+            echo "Profile \`gate\`: 10 users for 1 minute through Nginx/TLS. k6 exit code: \`$code\` (0 = all SLOs met, 99 = SLO missed)."
+            echo '```'
+            sed -n '/THRESHOLDS/,/TOTAL RESULTS/p' reports-dast/k6-gate.txt | sed '$d'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: security-gate
@@ -485,6 +504,7 @@ jobs:
         run: |
           deploy/scripts/push-metrics.sh security_gate gate-artifact/security-metrics.prom
           deploy/scripts/push-metrics.sh dast reports-dast/dast-metrics.prom
+          deploy/scripts/push-metrics.sh load_gate reports-dast/load-metrics.prom
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -492,25 +512,27 @@ jobs:
           path: reports-dast/
           retention-days: 30
       - name: Promote the release
-        if: steps.gate.outputs.exit_code == '0'
+        if: steps.gate.outputs.exit_code == '0' && steps.load.outputs.exit_code == '0'
         run: |
           STATE_DIR="$HOME/.webmail-secops"
           cp "$STATE_DIR/candidate-image" "$STATE_DIR/last-good-image"
           echo "✅ Promoted $(cat "$STATE_DIR/last-good-image") as last good release" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Roll back (DAST gate blocked)
-        if: steps.gate.outputs.exit_code != '0'
+      - name: Roll back (DAST or load gate blocked)
+        if: steps.gate.outputs.exit_code != '0' || steps.load.outputs.exit_code != '0'
         env:
           GH_TOKEN: ${{ github.token }}
+          DAST_CODE: ${{ steps.gate.outputs.exit_code }}
         run: |
           STATE_DIR="$HOME/.webmail-secops"
+          if [[ "$DAST_CODE" != "0" ]]; then WHY="DAST"; else WHY="Load gate (SLO missed)"; fi
           LAST=$(cat "$STATE_DIR/last-good-image" 2>/dev/null || true)
           CURRENT=$(cat "$STATE_DIR/candidate-image" 2>/dev/null || true)
           if [[ -n "$LAST" && "$LAST" != "$CURRENT" ]]; then
             echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             deploy/scripts/deploy.sh "$LAST"
             docker logout ghcr.io || true
-            echo "❌ DAST blocked $CURRENT. Rolled back to $LAST" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "❌ $WHY blocked $CURRENT. Rolled back to $LAST" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "❌ DAST blocked $CURRENT. No previous good release to roll back to" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "❌ $WHY blocked $CURRENT. No previous good release to roll back to" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           exit 1

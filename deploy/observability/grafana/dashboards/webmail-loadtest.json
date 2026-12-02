@@ -74,7 +74,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Test run: what the k6 virtual users experience (client side)",
+      "title": "Pipeline load gate (k6 after every deployment)",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -87,11 +87,160 @@
     {
       "id": 2,
       "type": "stat",
+      "title": "Load gate (last pipeline run)",
+      "description": "10 users for 1 minute after each deployment, same SLOs as the load test. BLOCKED = the release was rolled back.",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(webmail_load_gate_passed{job=\"load_gate\"})",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "PASSED",
+                  "color": "green",
+                  "index": 0
+                },
+                "0": {
+                  "text": "BLOCKED",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Gate runs in range",
+      "description": "Pipeline load-gate runs (testid ci-<run>-gate) in the selected time range.",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(count by (testid) (max_over_time(k6_vus{testid=~\"ci-.*\"}[$__range])))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "Test run: what the k6 virtual users experience (client side)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
       "title": "Virtual users",
       "description": "Concurrent simulated users right now.",
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -143,13 +292,13 @@
       }
     },
     {
-      "id": 3,
+      "id": 6,
       "type": "stat",
       "title": "Requests per second",
       "description": "",
       "gridPos": {
         "x": 4,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -201,13 +350,13 @@
       }
     },
     {
-      "id": 4,
+      "id": 7,
       "type": "stat",
       "title": "Failed requests",
       "description": "Share of k6 requests with a network error or an HTTP status >= 400. SLO: < 1 %.",
       "gridPos": {
         "x": 8,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -267,13 +416,13 @@
       }
     },
     {
-      "id": 5,
+      "id": 8,
       "type": "stat",
       "title": "Slowest page p95",
       "description": "p95 of the slowest page since the test started (k6 computes it cumulatively). SLO: < 500 ms, < 800 ms for the inbox.",
       "gridPos": {
         "x": 12,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -333,13 +482,13 @@
       }
     },
     {
-      "id": 6,
+      "id": 9,
       "type": "stat",
       "title": "Checks passed",
       "description": "Functional assertions in the script (right status, still logged in...).",
       "gridPos": {
         "x": 16,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -399,13 +548,13 @@
       }
     },
     {
-      "id": 7,
+      "id": 10,
       "type": "stat",
       "title": "Journeys completed",
       "description": "Complete user journeys (inbox, read, then search / sent / contacts / send).",
       "gridPos": {
         "x": 20,
-        "y": 1,
+        "y": 5,
         "w": 4,
         "h": 4
       },
@@ -457,13 +606,13 @@
       }
     },
     {
-      "id": 8,
+      "id": 11,
       "type": "timeseries",
       "title": "Virtual users",
       "description": "The load profile: ramp-up, plateau, ramp-down.",
       "gridPos": {
         "x": 0,
-        "y": 5,
+        "y": 9,
         "w": 8,
         "h": 8
       },
@@ -524,13 +673,13 @@
       }
     },
     {
-      "id": 9,
+      "id": 12,
       "type": "timeseries",
       "title": "k6 requests per second by page",
       "description": "",
       "gridPos": {
         "x": 8,
-        "y": 5,
+        "y": 9,
         "w": 8,
         "h": 8
       },
@@ -591,13 +740,13 @@
       }
     },
     {
-      "id": 10,
+      "id": 13,
       "type": "timeseries",
       "title": "k6 p95 by page (cumulative)",
       "description": "Measured by the client, including TLS and Nginx. Cumulative since the start of the test, so it moves slowly: use the server-side panels below for minute-by-minute latency.",
       "gridPos": {
         "x": 16,
-        "y": 5,
+        "y": 9,
         "w": 8,
         "h": 8
       },
@@ -666,26 +815,26 @@
       }
     },
     {
-      "id": 11,
+      "id": 14,
       "type": "row",
       "title": "Server side: how the platform copes (CPU, RAM, latency)",
       "collapsed": false,
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 17,
         "w": 24,
         "h": 1
       }
     },
     {
-      "id": 12,
+      "id": 15,
       "type": "timeseries",
       "title": "Server latency p95 by endpoint",
       "description": "Flask histogram, per scrape interval: shows the exact minute latency degrades.",
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 18,
         "w": 12,
         "h": 8
       },
@@ -754,13 +903,13 @@
       }
     },
     {
-      "id": 13,
+      "id": 16,
       "type": "timeseries",
       "title": "Mail server latency p95 by operation",
       "description": "If this follows the endpoint latency, IMAP/SMTP is the bottleneck.",
       "gridPos": {
         "x": 12,
-        "y": 14,
+        "y": 18,
         "w": 12,
         "h": 8
       },
@@ -821,13 +970,13 @@
       }
     },
     {
-      "id": 14,
+      "id": 17,
       "type": "timeseries",
       "title": "App CPU vs its 1-core limit",
       "description": "At 100 % the container is throttled by its CPU limit.",
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 26,
         "w": 8,
         "h": 8
       },
@@ -896,13 +1045,13 @@
       }
     },
     {
-      "id": 15,
+      "id": 18,
       "type": "timeseries",
       "title": "App memory vs its 512 MiB limit",
       "description": "Above 100 % the kernel kills the container (OOM).",
       "gridPos": {
         "x": 8,
-        "y": 22,
+        "y": 26,
         "w": 8,
         "h": 8
       },
@@ -971,13 +1120,13 @@
       }
     },
     {
-      "id": 16,
+      "id": 19,
       "type": "timeseries",
       "title": "In-flight requests",
       "description": "3 Gunicorn workers x 4 threads = 12: above that, requests queue.",
       "gridPos": {
         "x": 16,
-        "y": 22,
+        "y": 26,
         "w": 8,
         "h": 8
       },
@@ -1038,13 +1187,13 @@
       }
     },
     {
-      "id": 17,
+      "id": 20,
       "type": "timeseries",
       "title": "CPU by service (cores)",
       "description": "Which container burns the CPU: app, nginx, greenmail, postgres.",
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 34,
         "w": 12,
         "h": 8
       },
@@ -1105,13 +1254,13 @@
       }
     },
     {
-      "id": 18,
+      "id": 21,
       "type": "timeseries",
       "title": "Responses by status class",
       "description": "Server-side view of the same traffic. 5xx must stay at zero.",
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 34,
         "w": 12,
         "h": 8
       },
