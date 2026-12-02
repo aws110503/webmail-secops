@@ -423,6 +423,17 @@ APP_MEM_PCT = (f'100 * sum(container_memory_working_set_bytes{{{SVC}="app"}}) '
 def loadtest():
     L = Layout()
     P = []
+    P.append(row(L, "Pipeline load gate (k6 after every deployment)"))
+    P += [
+        stat(L, "Load gate (last pipeline run)", 'max(webmail_load_gate_passed{job="load_gate"})',
+             graph=False, mappings=PASS_FAIL, th=thresholds(("red", None), ("green", 1)), w=12, h=3,
+             desc="10 users for 1 minute after each deployment, same SLOs as the load test. "
+                  "BLOCKED = the release was rolled back."),
+        stat(L, "Gate runs in range",
+             'count(count by (testid) (max_over_time(k6_vus{testid=~"ci-.*"}[$__range])))',
+             decimals=0, graph=False, w=12, h=3,
+             desc="Pipeline load-gate runs (testid ci-<run>-gate) in the selected time range."),
+    ]
     P.append(row(L, "Test run: what the k6 virtual users experience (client side)"))
     P += [
         stat(L, "Virtual users", f"sum(k6_vus{{{K6}}})", decimals=0,

@@ -18,7 +18,7 @@ flowchart LR
 | Piece | File | What it does |
 |---|---|---|
 | Script | `loadtest/k6/webmail.js` | Realistic users: log in once (CSRF token + Referer like a browser), then loop: inbox → read a mail → search / sent / contacts / compose and send, with think time. 5 % log out and back in |
-| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min (breaking point) |
+| Profiles | same file, `PROFILE=` | **smoke** 2 users × 1 min · **gate** 10 users × 1 min (pipeline) · **load** 20 users, 8 min (expected peak) · **stress** 20 → 40 → 60 users, 10 min (breaking point) |
 | SLOs | same file, `thresholds` | errors < 1 %, p95 < 500 ms, inbox p95 < 800 ms, send p95 < 1 s, checks > 99 %. k6 exits with **99** if one is missed |
 | Runner | `loadtest/run-k6.sh` | Hardened `docker run` of `grafana/k6` on the `monitoring` network: targets `https://nginx`, pushes to `http://prometheus:9090/api/v1/write`, tags the run with a `testid`, keeps the text summary in `loadtest/results/` |
 | Dashboard | `webmail-loadtest.json` | **Load test (k6)**: VUs, request rate, failed %, p95 by page (client side) next to server p95 by endpoint, IMAP/SMTP p95, app CPU and RAM vs their limits, in-flight requests, CPU by container |
@@ -29,6 +29,24 @@ Design choices:
 * **No `url` tag**: `/mail/inbox/<uid>` would create one Prometheus series per message. Pages are grouped by a `name` tag (`inbox`, `read`, `send`...).
 * **Client and server views side by side**: k6's p95 is cumulative since the start of the test, so it reacts slowly; the server histogram shows the exact minute latency degrades.
 * **One login per virtual user**: the Nginx brute-force limit (`LOGIN_RATE_LIMIT`, 600 r/min in the test environment) is respected. A 429 makes the user wait and retry instead of failing the test.
+
+## Load gate in the pipeline
+
+Performance is checked like security: after the DAST gate, the CD job runs the k6 profile **`gate`** (10 users, 1 minute, through Nginx/TLS, with the same SLOs as the load test).
+
+```mermaid
+flowchart LR
+  D[Deploy to test<br/>smoke test] --> Z[ZAP scan] --> DG{{DAST gate}}
+  DG -->|blocked| RB[↩ rollback]
+  DG -->|passed| K[k6 gate profile<br/>10 users · 1 min] --> LG{{Load gate<br/>all SLOs met?}}
+  LG -->|k6 exit 99| RB
+  LG -->|exit 0| PR[✅ promote last-good-image]
+```
+
+* k6 exits with **99** when a threshold (SLO) is missed. The step records it, writes the THRESHOLDS block into the run summary (**📈 Load gate: k6**) and pushes `webmail_load_gate_passed` to the Pushgateway (dashboard *Load test*, top row).
+* **Promotion needs both gates.** If either blocks, the previous good image is redeployed and the summary says which gate blocked.
+* Each run is tagged `testid=ci-<run number>-gate`, so it can be selected in the *Load test* dashboard like a manual run.
+* Example of what it catches: reintroducing the per-message `FETCH` loop makes the inbox cost (3 + N) × 44 ms. With 31 messages that is about 1.5 s, so the `inbox p95 < 800 ms` SLO fails and the release is rolled back.
 
 ## Run it
 
@@ -45,15 +63,24 @@ Grafana → **Webmail - Load test (k6)** → pick the run in **Test run** (newes
 
 ## Results
 
-### Baseline (image `sha-47b599b`)
+### First runs, and a bug in the test itself
 
-| Profile | Users | Requests | Errors | p95 (all) | Checks | SLOs |
-|---|---|---|---|---|---|---|
-| smoke | 2 | 94 | 0 % | 168 ms | 100 % | ✅ |
-| load | 20 | 6,171 | 0 % | 26 ms | 100 % | ✅ |
-| stress | 20 → 60 | 15,032 | 0 % | 90 ms | 100 % | ✅ |
+The first smoke, load and stress runs (image `sha-47b599b`) all passed: 0 errors, 100 % checks, overall p95 26–90 ms. Resources during the stress test were app CPU about 10 % of its 1-core limit, memory flat at about 45 % of 512 MiB, and 1–2 in-flight requests out of 12. But the *Mail server latency by operation* panel showed `list` at about 1 s, which did not fit k6's inbox median of 3.5 ms.
 
-Resources during the stress test: app CPU about 10 % of its 1-core limit, memory flat at about 45 % of 512 MiB, 1–2 in-flight requests out of 12. **The platform is not resource-bound.** But the *Mail server latency by operation* panel showed `list` at about 1 s and `fetch` at about 150 ms, and *Server latency by endpoint* showed `mail.folder` peaking at about 900 ms.
+Cross-checking k6 with the app's own counters exposed the problem:
+
+| Counter (stress run) | Value |
+|---|---|
+| `mail.folder` answered **302 → /login** | **5,554 (83 %)** |
+| `mail.folder` answered 200 (mailbox really listed) | 1,171 |
+| server median of `mail.folder` | 6 ms (too fast for any IMAP call) |
+
+Two mistakes in the script, both fixed:
+
+1. **k6 empties each virtual user's cookie jar at the start of every iteration** (default `noCookiesReset: false`). The session cookie only lived for the iteration that logged in. A step-by-step replay with a persistent cookie jar kept its session through two full journeys, which ruled out the app.
+2. **The check could not see it.** k6 followed the redirect silently, and "still logged in" tested that the URL contained `/mail/inbox`, which `/login?next=/mail/inbox` does. The test was measuring the login page.
+
+Now `noCookiesReset: true`, `maxRedirects: 0` (a lost session is a visible 302), checks look for the folder markup and reject the login form, and a `webmail_session_lost` counter has a `count==0` threshold. **Lesson: a load test needs its own validation.** Cross-checking k6 against server-side metrics is what caught it. The figures of these first runs are not used below. The app benchmarks and the server-side IMAP histograms were real calls and remain valid.
 
 ### Diagnosis: a fixed cost per IMAP round trip, multiplied by an N+1 loop
 
@@ -80,6 +107,33 @@ A cost that does not depend on the work done is a per-round-trip wait in the tes
 
 The k6 script now also has thresholds for `sent` and `search` (p95 < 800 ms), so those pages appear in the summary.
 
-### After
+### After (image `sha-a79f922`)
 
-*(measured after deploying the fix through the pipeline)*
+App code, measured in the container (same accounts, mailboxes slightly bigger after the tests):
+
+| App operation (bob) | Before | After | Gain |
+|---|---|---|---|
+| `list_messages('inbox')` | 1,200 ms (24 msgs) | **180 ms** (31 msgs) | **6.7×** |
+| `list_messages('sent')` | 797 ms (15 msgs) | **183 ms** (21 msgs) | **4.4×** |
+| `get_message()` | 136 ms | 134 ms | unchanged (not modified) |
+
+Server side, IMAP `list` operation: p95 about 1 s before, p50 152 ms after.
+
+Validated stress test with the corrected script (`20261202-2207-stress`, 20 → 40 → 60 users, 10 min):
+
+| Page | median | p95 | p99 | SLO (p95) |
+|---|---|---|---|---|
+| inbox | 186 ms | 200 ms | 264 ms | < 800 ms ✅ |
+| sent | 185 ms | 201 ms | 282 ms | < 800 ms ✅ |
+| search | 231 ms | 250 ms | 315 ms | < 800 ms ✅ |
+| read | 141 ms | 152 ms | 207 ms | < 500 ms ✅ |
+| send | 245 ms | 267 ms | 306 ms | < 1 s ✅ |
+| **all pages** | 146 ms | **238 ms** | 259 ms | < 500 ms ✅ |
+
+7,003 requests, **0 errors**, 100 % of 6,437 checks, **0 sessions lost**.
+
+Reading:
+
+* The medians match the round-trip model exactly: list = 4 round trips × 44 ms ≈ 180 ms, read = 3 × 44 ms ≈ 135 ms. Latency is **set by the mail server's fixed cost per round trip, not by the load**.
+* p95 is only about 10 % above the median and p99 about 40 %, **from 20 to 60 users**: the platform is not saturated at 3× the expected peak.
+* Without the fix, every folder page would cost (3 + N) round trips: 1.2 s for 24 messages and about 2.3 s for a full page of 50, far above the 800 ms SLO. The batched FETCH is what keeps the mailbox pages inside it.
