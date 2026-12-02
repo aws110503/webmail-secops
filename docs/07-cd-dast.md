@@ -136,6 +136,10 @@ First authenticated full scan (run #26, image `sha-8d329e5`): **DAST gate PASSED
 | 10015 / 10049 cache directives | Info | Intended: dynamic pages send `Cache-Control: no-store`, `/static/` is cacheable for 1 h | None |
 | 10104, 10111, 10112, 90027 | Info | Informational: ZAP identified the login form, the session cookie and the user-agent variations | None |
 
+**Second scan (run #28).** 10055, 90004 and 90022 were gone. 40025 was still reported: the new nginx template was in the checkout, but nginx renders templates **only when its container starts**, and `docker compose up` does not notice a changed bind-mounted file. Fix: `deploy.sh` passes a hash of `nginx/templates` as `NGINX_CONFIG_HASH`, so compose recreates nginx whenever its config changes, and the smoke test now asserts `OPTIONS /login → 405`. Another lesson: test the *running* configuration, not the repository.
+
+ZAP 90027 *Cookie Slack Detector* (Low in this scan): removing the session cookie changes the response (redirect to `/login`). That is the intended behaviour of an authenticated app, so it's a false positive, kept as `report`.
+
 **Lesson:** a Low alert hid a real robustness bug. "Not blocking" never means "not worth reading".
 
 Low and Info alerts are `report` in `security/policy.yml`, and Medium alerts are `warn`: none needed a risk-acceptance exception. Fixes are verified by the next pipeline run: the alert must disappear from the DAST summary and from the *DAST alerts by risk* panel.
