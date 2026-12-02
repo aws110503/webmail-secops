@@ -21,7 +21,10 @@ DAST_USER="${DAST_USER:-alice}"
 DAST_PASSWORD="${DAST_PASSWORD:-alice123}"
 HTTPS_PORT="${HTTPS_PORT:-443}"
 HOST="${ZAP_TARGET_HOST:-nginx}"          # must be listed in SERVER_NAMES
-BASE="https://localhost:${HTTPS_PORT}"
+# No explicit ":443": browsers and curl omit the default port in the Host header, and
+# the CSRF check (Flask-WTF, HTTPS) requires Referer and Host to match exactly,
+# port included. "https://localhost:443" vs Host "localhost" -> HTTP 400.
+if [[ "$HTTPS_PORT" == "443" ]]; then BASE="https://localhost"; else BASE="https://localhost:${HTTPS_PORT}"; fi
 
 mkdir -p "$OUT"
 chmod 777 "$OUT"                          # the ZAP container runs as user "zap"
