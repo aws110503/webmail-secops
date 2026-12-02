@@ -64,13 +64,19 @@ def sanitize_html(html: str) -> str:
 def add_security_headers(response):
     response.headers.setdefault("Content-Security-Policy",
                                 "default-src 'self'; img-src 'self' data:; style-src 'self'; "
-                                "script-src 'self'; frame-ancestors 'none'; form-action 'self'")
+                                "script-src 'self'; object-src 'none'; base-uri 'none'; "
+                                "frame-ancestors 'none'; form-action 'self'")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     # same-origin: our own forms get a Referer (required by the CSRF check over HTTPS),
     # external sites linked from an email never do.
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    # Cross-origin isolation (ZAP 90004): no other site may open, embed or read our pages.
+    # Every resource is self-hosted, so require-corp breaks nothing.
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Embedder-Policy", "require-corp")
     if request.endpoint not in ("static", "metrics"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response

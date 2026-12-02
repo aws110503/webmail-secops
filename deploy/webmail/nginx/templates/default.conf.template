@@ -72,6 +72,11 @@ server {
   add_header Strict-Transport-Security "max-age=31536000" always;
   add_header X-Request-ID $request_id always;
 
+  # Only the methods the webmail uses reach the app. TRACE/OPTIONS/PUT... are
+  # answered by nginx itself, so probes cannot fingerprint the proxy chain
+  # (ZAP 40025 "Proxy Disclosure").
+  if ($request_method !~ ^(GET|HEAD|POST)$) { return 405; }
+
   # Internal endpoints are never exposed to users.
   # Prometheus scrapes the app directly on the private "monitoring" network.
   location = /metrics { return 404; }
