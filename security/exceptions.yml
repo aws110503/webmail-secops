@@ -14,7 +14,21 @@
 # Rules enforced by gate.py: entries missing a field, with an expiry date that is
 # too far away, or that match nothing (stale) are reported; expired entries are ignored.
 # ---------------------------------------------------------------------------
-exceptions: []
+exceptions:
+  - id: EXC-2026-001
+    match: "zap:40018:https://nginx/login"
+    reason: >-
+      False positive (DAST run #30). ZAP's SQL injection rule flagged the "password"
+      field of POST /login, with no evidence string. The password never reaches SQL:
+      it is only sent to the IMAP server (imaplib LOGIN, quoted by the library), and
+      the only DB write on login (audit log) stores the username through SQLAlchemy
+      bound parameters. ZAP's boolean/timing heuristic was most likely triggered by
+      responses that legitimately differ under attack load (401 bad credentials,
+      503 IMAP connection dropped, 429 rate limit). Scoped to this rule and URL only;
+      any other SQL injection alert still blocks.
+    owner: aws110503
+    created: 2026-12-02
+    expires: 2027-01-01
 
 # Example (kept as documentation):
 # exceptions:

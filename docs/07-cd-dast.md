@@ -138,6 +138,12 @@ First authenticated full scan (run #26, image `sha-8d329e5`): **DAST gate PASSED
 
 **Second scan (run #28).** 10055, 90004 and 90022 were gone. 40025 was still reported: the new nginx template was in the checkout, but nginx renders templates **only when its container starts**, and `docker compose up` does not notice a changed bind-mounted file. Fix: `deploy.sh` passes a hash of `nginx/templates` as `NGINX_CONFIG_HASH`, so compose recreates nginx whenever its config changes, and the smoke test now asserts `OPTIONS /login → 405`. Another lesson: test the *running* configuration, not the repository.
 
+**Third scan (run #30): blocked, then rolled back automatically.** The new nginx config was live (`OPTIONS blocked: HTTP 405` in the smoke test), but ZAP raised a **High** alert, *40018 SQL Injection* on the `password` field of `POST /login`, with confidence Medium and no evidence string. The DAST gate blocked `sha-52cc07a` and the pipeline rolled back to `sha-44c67d1`: the rollback path working for real.
+
+Triage showed a **false positive**: the password is never used in SQL. It only goes to the IMAP server (`imaplib` LOGIN), and the audit row written at login stores the username through SQLAlchemy bound parameters. ZAP's blind-injection heuristic compares responses, and under attack load `/login` legitimately answers 401 (bad credentials), 503 (IMAP connection dropped) or 429 (rate limit). Decision: risk-acceptance entry **EXC-2026-001** in `security/exceptions.yml`, scoped to rule 40018 **on this URL only**, valid 30 days. The same rule on any other URL still blocks (unit test `test_repository_exception_accepts_the_login_sqli_false_positive`). Exceptions for DAST rules are only checked for staleness by the DAST gate, because the CI gate has no ZAP report.
+
+ZAP 40025 *Proxy Disclosure* is still reported even with `OPTIONS`/`TRACE` answered by nginx: ZAP also infers the proxy chain from other response differences. The exposed information (there is a reverse proxy in front of an application server) is part of the documented architecture and gives an attacker nothing actionable. It stays a Medium `warn`, visible in every summary, with no exception needed.
+
 ZAP 90027 *Cookie Slack Detector* (Low in this scan): removing the session cookie changes the response (redirect to `/login`). That is the intended behaviour of an authenticated app, so it's a false positive, kept as `report`.
 
 **Lesson:** a Low alert hid a real robustness bug. "Not blocking" never means "not worth reading".
