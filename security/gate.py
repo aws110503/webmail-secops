@@ -149,7 +149,12 @@ def markdown(results, status, exceptions, required, today, passed) -> str:
             by[(r.finding.tool, r.finding.severity)] += 1
         lines += ["### ⚠️ Warnings (not blocking)", "",
                   ", ".join(f"{t} {s.lower()}: {n}" for (t, s), n in sorted(by.items())), ""]
-    issues = [e for e in exceptions if e.problems or e.expires < today or e.used == 0]
+    # An exception can only be "stale" in a stage that ran its tool: a ZAP exception
+    # is not evaluated by the CI gate (no zap.json there), only by the DAST gate.
+    def evaluated(e):
+        return status.get(e.match.split(":", 1)[0] + ".json") == "ok"
+    issues = [e for e in exceptions
+              if e.problems or e.expires < today or (e.used == 0 and evaluated(e))]
     if issues:
         lines += ["### 🗂️ Exception register", "", "| Exception | Status |", "|---|---|"]
         for e in issues:

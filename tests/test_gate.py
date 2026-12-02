@@ -164,3 +164,38 @@ def test_dast_high_blocks(tmp_path):
 def test_dast_stage_without_report_blocks(tmp_path):
     code, res = run(tmp_path, extra=["--require", "zap.json"])
     assert code == 1 and res["missing_reports"] == ["zap.json"]
+
+
+def test_dast_exception_not_stale_in_ci_stage(tmp_path):
+    exc = """
+    exceptions:
+      - id: EXC-T-1
+        match: "zap:40018:https://nginx/login"
+        reason: test
+        owner: me
+        created: 2026-11-30
+        expires: 2026-12-30
+    """
+    run(reports(tmp_path), exc)                      # CI stage: no zap.json at all
+    md = gate.markdown([], {"zap.json": "missing"}, gate.load_exceptions(tmp_path / "exceptions.yml", 90),
+                       [], date(2026, 12, 1), True)
+    assert "stale" not in md
+    md = gate.markdown([], {"zap.json": "ok"}, gate.load_exceptions(tmp_path / "exceptions.yml", 90),
+                       [], date(2026, 12, 1), True)
+    assert "stale" in md                             # DAST stage, alert gone -> remove it
+
+
+def test_repository_exception_accepts_the_login_sqli_false_positive(tmp_path):
+    (tmp_path / "zap.json").write_text(json.dumps({"site": [{"@name": "https://nginx", "alerts": [
+        {"pluginid": "40018", "alert": "SQL Injection", "riskcode": "3",
+         "instances": [{"uri": "https://nginx/login"}]},
+    ]}]}))
+    exc_yaml = (POLICY.parent / "exceptions.yml").read_text()
+    code, res = run(tmp_path, exc_yaml, extra=["--require", "zap.json", "--today", "2026-12-02"])
+    assert code == 0 and res["results"][0]["exception"] == "EXC-2026-001"
+    # the same rule on another URL still blocks
+    (tmp_path / "zap.json").write_text(json.dumps({"site": [{"@name": "https://nginx", "alerts": [
+        {"pluginid": "40018", "alert": "SQL Injection", "riskcode": "3",
+         "instances": [{"uri": "https://nginx/contacts/"}]}]}]}))
+    code, _ = run(tmp_path, exc_yaml, extra=["--require", "zap.json", "--today", "2026-12-02"])
+    assert code == 1
