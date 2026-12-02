@@ -411,11 +411,95 @@ def security():
                      time_from="now-24h")
 
 
+# --------------------------------------------------------------------------- dashboard 4
+K6 = 'testid=~"$testid"'
+APP_CPU_PCT = (f'100 * sum(rate(container_cpu_usage_seconds_total{{{SVC}="app"}}[{RATE}])) '
+               f'/ (sum(container_spec_cpu_quota{{{SVC}="app"}}) '
+               f'/ sum(container_spec_cpu_period{{{SVC}="app"}}))')
+APP_MEM_PCT = (f'100 * sum(container_memory_working_set_bytes{{{SVC}="app"}}) '
+               f'/ sum(container_spec_memory_limit_bytes{{{SVC}="app"}})')
+
+
+def loadtest():
+    L = Layout()
+    P = []
+    P.append(row(L, "Test run: what the k6 virtual users experience (client side)"))
+    P += [
+        stat(L, "Virtual users", f"sum(k6_vus{{{K6}}})", decimals=0,
+             desc="Concurrent simulated users right now."),
+        stat(L, "Requests per second", f"sum(rate(k6_http_reqs_total{{{K6}}}[{RATE}]))",
+             unit="reqps", decimals=1),
+        stat(L, "Failed requests", f"100 * avg(k6_http_req_failed_rate{{{K6}}})",
+             unit="percent", decimals=2, th=GREEN_GOOD_LOW(1, 5),
+             desc="Share of k6 requests with a network error or an HTTP status >= 400. "
+                  "SLO: < 1 %."),
+        stat(L, "Slowest page p95",
+             f'max(k6_http_req_duration_p95{{{K6}, expected_response="true"}})',
+             unit="s", decimals=3, th=GREEN_GOOD_LOW(0.5, 1),
+             desc="p95 of the slowest page since the test started (k6 computes it "
+                  "cumulatively). SLO: < 500 ms, < 800 ms for the inbox."),
+        stat(L, "Checks passed", f"100 * avg(k6_checks_rate{{{K6}}})", unit="percent",
+             decimals=2, th=GREEN_GOOD_HIGH(99, 95),
+             desc="Functional assertions in the script (right status, still logged in...)."),
+        stat(L, "Journeys completed", f"sum(max_over_time(k6_webmail_journeys_total{{{K6}}}[$__range]))",
+             decimals=0, graph=False,
+             desc="Complete user journeys (inbox, read, then search / sent / contacts / send)."),
+        ts(L, "Virtual users", [(f"sum(k6_vus{{{K6}}})", "VUs")], w=8,
+           desc="The load profile: ramp-up, plateau, ramp-down."),
+        ts(L, "k6 requests per second by page",
+           [(f"sum by (name) (rate(k6_http_reqs_total{{{K6}}}[{RATE}]))", "{{name}}")],
+           unit="reqps", stack=True, w=8),
+        ts(L, "k6 p95 by page (cumulative)",
+           [(f'max by (name) (k6_http_req_duration_p95{{{K6}, expected_response="true"}})',
+             "{{name}}")], unit="s", w=8, th=GREEN_GOOD_LOW(0.5, 1), show_thresholds=True,
+           desc="Measured by the client, including TLS and Nginx. Cumulative since the "
+                "start of the test, so it moves slowly: use the server-side panels below "
+                "for minute-by-minute latency."),
+    ]
+
+    P.append(row(L, "Server side: how the platform copes (CPU, RAM, latency)"))
+    P += [
+        ts(L, "Server latency p95 by endpoint", [(quantile(0.95, "endpoint"), "{{endpoint}}")],
+           unit="s", th=GREEN_GOOD_LOW(0.5, 1), show_thresholds=True,
+           desc="Flask histogram, per scrape interval: shows the exact minute latency degrades."),
+        ts(L, "Mail server latency p95 by operation",
+           [("histogram_quantile(0.95, sum by (le, operation) "
+             f"(rate(webmail_mail_backend_duration_seconds_bucket[{RATE}])))", "{{operation}}")],
+           unit="s", desc="If this follows the endpoint latency, IMAP/SMTP is the bottleneck."),
+        ts(L, "App CPU vs its 1-core limit", [(APP_CPU_PCT, "app")], unit="percent", w=8,
+           th=GREEN_GOOD_LOW(80, 95), show_thresholds=True,
+           desc="At 100 % the container is throttled by its CPU limit."),
+        ts(L, "App memory vs its 512 MiB limit", [(APP_MEM_PCT, "app")], unit="percent", w=8,
+           th=GREEN_GOOD_LOW(80, 95), show_thresholds=True,
+           desc="Above 100 % the kernel kills the container (OOM)."),
+        ts(L, "In-flight requests", [("sum(webmail_http_requests_in_progress)", "in flight")],
+           w=8, desc="3 Gunicorn workers x 4 threads = 12: above that, requests queue."),
+        ts(L, "CPU by service (cores)",
+           [(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{WEBMAIL}}}[{RATE}]))",
+             f"{{{{{SVC}}}}}")], desc="Which container burns the CPU: app, nginx, greenmail, postgres."),
+        ts(L, "Responses by status class",
+           [(f'sum by (class) (label_replace(rate({REQ}[{RATE}]), "class", "${{1}}xx", '
+             f'"status", "(.).."))', "{{class}}")], unit="reqps", stack=True,
+           desc="Server-side view of the same traffic. 5xx must stay at zero."),
+    ]
+    d = dashboard("webmail-loadtest", "Webmail - Load test (k6)", ["webmail", "performance", "k6"],
+                  P, "k6 load tests: client-side experience next to server CPU, RAM and latency.",
+                  time_from="now-30m")
+    d["templating"]["list"] = [{
+        "name": "testid", "label": "Test run", "type": "query", "datasource": PROM,
+        "query": {"query": "label_values(k6_vus, testid)", "refId": "testid"},
+        "definition": "label_values(k6_vus, testid)", "refresh": 2, "sort": 2,
+        "includeAll": True, "allValue": ".*", "multi": False,
+    }]
+    return d
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     for name, build in (("webmail-performance", performance),
                         ("webmail-infrastructure", infrastructure),
-                        ("webmail-security", security)):
+                        ("webmail-security", security),
+                        ("webmail-loadtest", loadtest)):
         path = OUT / f"{name}.json"
         path.write_text(json.dumps(build(), indent=2) + "\n")
         print(f"wrote {path}")
