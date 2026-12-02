@@ -9,6 +9,7 @@ import email
 import imaplib
 import smtplib
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.header import decode_header, make_header
 from email.message import EmailMessage
@@ -68,6 +69,29 @@ def _fmt_date(value: str | None) -> str:
         return value or ""
 
 
+def _safe_logout(conn: imaplib.IMAP4) -> None:
+    """LOGOUT is best effort: the server may already have closed the socket
+    (seen under DAST load: "LOGOUT => socket error: EOF"). Never fail a request on it."""
+    try:
+        conn.logout()
+    except (imaplib.IMAP4.error, OSError):
+        try:
+            conn.shutdown()
+        except OSError:
+            pass
+
+
+def _fetch_item(msg_data) -> tuple | None:
+    """Return the (envelope, literal) tuple of a FETCH response.
+
+    imaplib may also return plain bytes items (untagged FLAGS/EXPUNGE updates, a
+    message deleted meanwhile): indexing those gives ints, not bytes."""
+    for item in msg_data or []:
+        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], bytes):
+            return item
+    return None
+
+
 class _Timed:
     """Context manager: span + latency histogram + error counter."""
 
@@ -110,10 +134,28 @@ class MailClient:
             raise MailError(f"IMAP server unreachable: {exc}") from exc
         try:
             conn.login(self.username, self.password)
-        except imaplib.IMAP4.error as exc:
-            conn.shutdown()
+        except imaplib.IMAP4.abort as exc:      # connection dropped: backend problem
+            _safe_logout(conn)
+            raise MailError(f"IMAP connection lost: {exc}") from exc
+        except imaplib.IMAP4.error as exc:      # NO/BAD answer to LOGIN
+            _safe_logout(conn)
             raise AuthError("Invalid credentials") from exc
+        except OSError as exc:
+            _safe_logout(conn)
+            raise MailError(f"IMAP server unreachable: {exc}") from exc
         return conn
+
+    @contextmanager
+    def _connection(self):
+        """Logged-in IMAP connection. Any protocol or socket failure becomes a
+        MailError, which the routes turn into a clean 404 / flash message (never a 500)."""
+        conn = self._imap()
+        try:
+            yield conn
+        except (imaplib.IMAP4.error, OSError) as exc:
+            raise MailError(f"IMAP error: {exc}") from exc
+        finally:
+            _safe_logout(conn)
 
     @staticmethod
     def _select(conn: imaplib.IMAP4, folder: str, readonly: bool = True) -> None:
@@ -126,16 +168,14 @@ class MailClient:
     # ---------- public API ----------
     def check_login(self) -> None:
         with _Timed("login"):
-            conn = self._imap()
-            conn.logout()
+            _safe_logout(self._imap())
 
     def list_messages(self, folder: str = "inbox", query: str | None = None,
                       limit: int = 50) -> list[Message]:
         imap_folder = FOLDERS.get(folder, "INBOX")
         with _Timed("list") as span:
             span.set_attribute("mail.folder", imap_folder)
-            conn = self._imap()
-            try:
+            with self._connection() as conn:
                 self._select(conn, imap_folder)
                 if query:
                     # Passed as a literal to IMAP SEARCH: no string concatenation
@@ -151,30 +191,27 @@ class MailClient:
                 for uid in uids:
                     typ, msg_data = conn.uid(
                         "FETCH", uid, "(FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)])")
-                    if typ != "OK" or not msg_data or msg_data[0] is None:
+                    item = _fetch_item(msg_data) if typ == "OK" else None
+                    if item is None:            # e.g. deleted between SEARCH and FETCH
                         continue
-                    flags = msg_data[0][0].decode(errors="replace")
-                    hdr = email.message_from_bytes(msg_data[0][1])
+                    flags = item[0].decode(errors="replace")
+                    hdr = email.message_from_bytes(item[1])
                     messages.append(Message(
                         uid=uid.decode(), sender=_decode(hdr["From"]), to=_decode(hdr["To"]),
                         subject=_decode(hdr["Subject"]) or "(no subject)",
                         date=_fmt_date(hdr["Date"]), seen="\\Seen" in flags))
                 return messages
-            finally:
-                conn.logout()
 
     def _fetch_raw(self, folder: str, uid: str, mark_seen: bool) -> email.message.Message:
         if not uid.isdigit():
             raise MailError("Invalid message id")
-        conn = self._imap()
-        try:
+        with self._connection() as conn:
             self._select(conn, FOLDERS.get(folder, "INBOX"), readonly=not mark_seen)
             typ, data = conn.uid("FETCH", uid, "(RFC822)")
-            if typ != "OK" or not data or data[0] is None:
+            item = _fetch_item(data) if typ == "OK" else None
+            if item is None:
                 raise MailError("Message not found")
-            return email.message_from_bytes(data[0][1])
-        finally:
-            conn.logout()
+            return email.message_from_bytes(item[1])
 
     def get_message(self, folder: str, uid: str) -> Message:
         with _Timed("fetch"):
@@ -211,13 +248,10 @@ class MailClient:
         if not uid.isdigit():
             raise MailError("Invalid message id")
         with _Timed("delete"):
-            conn = self._imap()
-            try:
+            with self._connection() as conn:
                 self._select(conn, FOLDERS.get(folder, "INBOX"), readonly=False)
                 conn.uid("STORE", uid, "+FLAGS", "(\\Deleted)")
                 conn.expunge()
-            finally:
-                conn.logout()
 
     def send(self, to: str, subject: str, body: str,
              attachments: list[tuple[str, str, bytes]] | None = None) -> None:
@@ -245,12 +279,9 @@ class MailClient:
         # Keep a copy in "Sent" (best effort: the mail is already sent)
         try:
             with _Timed("append_sent"):
-                conn = self._imap()
-                try:
+                with self._connection() as conn:
                     self._select(conn, "Sent")
                     conn.append('"Sent"', "(\\Seen)", imaplib.Time2Internaldate(time.time()),
                                 msg.as_bytes())
-                finally:
-                    conn.logout()
         except MailError:
             pass

@@ -121,3 +121,21 @@ Open the PR → wait for **Security gate** ✅ → **Merge**. On `main` the pipe
 | `DAST login failed (HTTP 421)` | Host name not allowed: keep `nginx` and `localhost` in `SERVER_NAMES` |
 | ZAP job takes > 30 min | Normal on first run (image download ~1 GB); later runs reuse it |
 | Security dashboard empty | Pushgateway not running (step 2) or no pipeline run on `main` yet |
+
+## 7.1 Triage of the first DAST scan
+
+First authenticated full scan (run #26, image `sha-8d329e5`): **DAST gate PASSED**. ZAP raised 0 High, 2 Medium, 3 Low and 8 Informational alert types. During the 20-minute attack the app answered a handful of requests with **500** (too few to move the *Error rate* stat panel, but ZAP caught them; see 90022).
+
+| ZAP rule | Risk | Verdict | Action |
+|---|---|---|---|
+| 40025 Proxy Disclosure | Medium | True positive (low impact): `TRACE`/`OPTIONS` probes went through nginx to Gunicorn, so the two layers could be fingerprinted | nginx answers every method other than `GET`/`HEAD`/`POST` itself with **405** |
+| 10055 CSP: Failure to Define Directive with No Fallback | Medium | True positive: `base-uri` has no `default-src` fallback | CSP adds `base-uri 'none'` and `object-src 'none'` |
+| 90004 Cross-Origin-{Opener,Resource,Embedder}-Policy missing | Low | True positive (defence in depth) | Headers `COOP: same-origin`, `CORP: same-origin`, `COEP: require-corp` (every resource is self-hosted) |
+| 90022 Application Error Disclosure on `/mail/inbox`, `/mail/inbox/<uid>` | Low | **True positive, a real bug.** Evidence `HTTP/1.1 500 INTERNAL SERVER ERROR`. App logs showed two causes under attack load: (1) `imaplib.IMAP4.abort: LOGOUT => socket error: EOF` when GreenMail had already closed the socket, (2) `AttributeError: 'int' object has no attribute 'decode'` when a FETCH answer had no literal (message deleted by ZAP between SEARCH and FETCH) | `mail_client.py`: LOGOUT is best effort, every `imaplib`/socket failure becomes `MailError` (404 or flash message, never 500), FETCH answers are parsed defensively. Regression tests in `tests/test_mail_client.py` |
+| 10031 User Controllable HTML Element Attribute | Info | False positive: `/compose?subject=…&to=…` echoes values into `value="…"`, but Jinja2 auto-escapes them | None; covered by the Semgrep rule against `\|safe` |
+| 10015 / 10049 cache directives | Info | Intended: dynamic pages send `Cache-Control: no-store`, `/static/` is cacheable for 1 h | None |
+| 10104, 10111, 10112, 90027 | Info | Informational: ZAP identified the login form, the session cookie and the user-agent variations | None |
+
+**Lesson:** a Low alert hid a real robustness bug. "Not blocking" never means "not worth reading".
+
+Low and Info alerts are `report` in `security/policy.yml`, and Medium alerts are `warn`: none needed a risk-acceptance exception. Fixes are verified by the next pipeline run: the alert must disappear from the DAST summary and from the *DAST alerts by risk* panel.
