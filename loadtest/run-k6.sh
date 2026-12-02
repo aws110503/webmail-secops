@@ -6,6 +6,7 @@
 #   loadtest/run-k6.sh gate       # pipeline load gate: 10 users, 1 minute
 #   loadtest/run-k6.sh load       # 20 users, ~8 minutes
 #   loadtest/run-k6.sh stress     # up to 60 users, ~10 minutes
+#   loadtest/run-k6.sh breakpoint # +20 users/min up to 400, stops when the platform breaks
 #
 # k6 runs on the "monitoring" network: it reaches the webmail through Nginx
 # (https://nginx) and pushes metrics to Prometheus' remote-write receiver.

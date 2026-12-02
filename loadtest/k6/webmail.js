@@ -5,7 +5,7 @@
 // user journey with think time: inbox -> read a mail -> (search | sent | contacts
 // | compose+send) and occasionally logs out and back in.
 //
-//   PROFILE=smoke|gate|load|stress   (default smoke)  - see PROFILES below
+//   PROFILE=smoke|gate|load|stress|breakpoint   (default smoke)  - see PROFILES below
 //   BASE_URL=https://nginx                         - through Nginx, on the monitoring network
 //
 // Run it with loadtest/run-k6.sh, which also streams the metrics to Prometheus.
@@ -38,8 +38,35 @@ const PROFILES = {
     stages: [{ duration: '2m', target: 20 }, { duration: '3m', target: 40 },
              { duration: '3m', target: 60 }, { duration: '2m', target: 0 }],
   },
+  // breakpoint: +20 users per minute up to 400, stopped automatically when the
+  // platform breaks (see BREAK thresholds below). Answers "what is the capacity?"
+  breakpoint: {
+    executor: 'ramping-vus', startVUs: 0, gracefulRampDown: '30s',
+    stages: [{ duration: '20m', target: 400 }],
+  },
 };
 if (!PROFILES[PROFILE]) throw new Error(`unknown PROFILE ${PROFILE}`);
+
+// SLOs: every profile must meet them...
+const SLO = {
+  http_req_failed: ['rate<0.01'],                     // < 1 % errors
+  http_req_duration: ['p(95)<500'],                   // all pages: p95 < 500 ms
+  'http_req_duration{name:inbox}': ['p(95)<800'],     // mailbox listing: p95 < 800 ms
+  'http_req_duration{name:read}': ['p(95)<500'],
+  'http_req_duration{name:sent}': ['p(95)<800'],
+  'http_req_duration{name:search}': ['p(95)<800'],
+  'http_req_duration{name:send}': ['p(95)<1000'],
+  checks: ['rate>0.99'],
+  webmail_session_lost: ['count==0'],
+};
+// ...except the breakpoint test, which is EXPECTED to exceed them: it only stops
+// (abortOnFail) once the platform is clearly broken: > 5 % errors or p95 > 2 s.
+const BREAK = {
+  http_req_failed: [{ threshold: 'rate<0.05', abortOnFail: true, delayAbortEval: '1m' }],
+  http_req_duration: [{ threshold: 'p(95)<2000', abortOnFail: true, delayAbortEval: '1m' }],
+  'http_req_duration{name:inbox}': ['p(95)<800'],     // shown in the summary, not aborting
+  checks: ['rate>0.95'],
+};
 
 export const options = {
   scenarios: { users: PROFILES[PROFILE] },
@@ -54,17 +81,7 @@ export const options = {
   // Pages are grouped by the "name" tag set on every request below.
   systemTags: ['status', 'method', 'name', 'scenario', 'expected_response', 'check'],
   // Service-level objectives: k6 exits with code 99 if one is missed.
-  thresholds: {
-    http_req_failed: ['rate<0.01'],                     // < 1 % errors
-    http_req_duration: ['p(95)<500'],                   // all pages: p95 < 500 ms
-    'http_req_duration{name:inbox}': ['p(95)<800'],     // mailbox listing: p95 < 800 ms
-    'http_req_duration{name:read}': ['p(95)<500'],
-    'http_req_duration{name:sent}': ['p(95)<800'],
-    'http_req_duration{name:search}': ['p(95)<800'],
-    'http_req_duration{name:send}': ['p(95)<1000'],
-    checks: ['rate>0.99'],
-    webmail_session_lost: ['count==0'],
-  },
+  thresholds: PROFILE === 'breakpoint' ? BREAK : SLO,
   summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
 };
 
