@@ -165,3 +165,37 @@ Client side (k6): median 192 ms (unchanged), but p90 1.54 s, p95 2.02 s, p99 2.7
 * Little's law confirms it: max throughput = threads / time per request = 12 / ~0.2 s ≈ **60 req/s**, and the measured plateau is 56–58 req/s.
 
 Each request spends most of its ~200 ms *waiting* for IMAP, not computing, so capacity is set by how many requests can wait at the same time. **Tuning:** `GUNICORN_THREADS` 4 → **12** per worker (36 threads; the SQLAlchemy pool of 5 + 10 overflow per worker is enough). Expected ceiling about 36 / 0.2 ≈ 180 req/s, unless the next limit comes first: the app's 1-core CPU (34 % at 58 req/s points to about 170 req/s) or GreenMail's CPU.
+
+### Capacity after tuning (36 threads)
+
+Same breakpoint profile (`20261202-2330-breakpoint`), image `sha-1210136`, `GUNICORN_THREADS=12`. The test stopped after 15 min, at 300 users.
+
+| Time | Users | Server req/s | In-flight (max) | App CPU | GreenMail CPU | Host CPU | Server p95 | IMAP list p50 |
+|---|---|---|---|---|---|---|---|---|
+| 23:41 | 212 | 73 | 24 | 40 % | 229 % | 75 % | 345 ms | 178 ms |
+| 23:42 | 232 | **78** | 31 | 43 % | 265 % | 85 % | 455 ms | 201 ms |
+| 23:43 | 252 | 59 | 36 | 38 % | 314 % | 94 % | 624 ms | 252 ms |
+| 23:44 | 272 | *no data* | | 6 % | 378 % | **99 %** | | |
+| 23:45 | 292 | *no data* | | 7 % | 380 % | **99 %** | | |
+| 23:46 | 300 | 1 | 36 | 6 % | 273 % | 76 % | 9.7 s | 6.3 s |
+
+k6: 34,761 requests, median 159 ms, p95 2.3 s, **2.5 % errors** (requests timing out at 30 s, failed logins). This time the platform did not just slow down; it failed.
+
+**What changed:**
+
+* The thread pool is no longer the limit: in-flight went up to 24–36 and peak throughput rose from 58 to **78 req/s (+34 %)**.
+* The **next bottleneck is GreenMail's CPU**, as predicted, but much earlier than the ~170 req/s I estimated: its CPU grew faster than its traffic (229 % at 73 req/s, 380 % at about 80). Then IMAP latency took off (178 ms → 6.3 s).
+* GreenMail had **no CPU limit**, so it took 3.8 of the 4 host cores (host CPU 99 %) and **starved everything else**. The app fell to 6 % CPU, and Prometheus missed its scrapes (the *no data* rows). The monitoring went blind exactly when it was needed.
+
+**Decision:** GreenMail is now limited to 2 CPUs and 1 GiB, like every other container. It will saturate on its own, without taking down the app and the monitoring. Step 9 alerts on host CPU and on scrape failures (`up == 0`) for the same reason.
+
+### Conclusion
+
+| | Before Step 8 | After Step 8 |
+|---|---|---|
+| Inbox (24–31 messages), app code | 1,200 ms | **180 ms** (N+1 IMAP loop removed) |
+| Max throughput (breakpoint) | 58 req/s (12 threads saturated) | **78 req/s** (36 threads), then the test mail server's CPU |
+| SLOs at 60 users (3× the expected peak) | — | all met, 0 errors, p95 238 ms |
+| Performance checked in CI/CD | no | **yes**: k6 load gate after every deployment, rollback when an SLO is missed |
+
+Capacity statement for the test environment (one VM, 4 vCPU): **about 200 concurrent users** within SLOs (p95 < 500 ms), about 230 at peak throughput. The limit is the GreenMail *test double*. A production IMAP server (Dovecot, for example) is much more efficient, so the app tier (1 CPU, 36 threads) would become the next limit to measure.
