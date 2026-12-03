@@ -145,6 +145,20 @@ z = (value - avg_over_time(value[1h] offset 15m)) / max(stddev_over_time(value[1
 
 http://localhost:9093 → **New Silence**, or Grafana → Alerting → Silences (Alertmanager data source). Always set an end time and a comment.
 
-## Validation
+## Validation (3 December 2026)
 
-*(filled in with the end-to-end tests: test alert, brute force, dependency down, load test inhibition.)*
+**Static checks** (CI job *Monitoring config*, green on run #46): `promtool check config` (27 alerting + 8 recording rules), **8 promtool unit tests** passing, `amtool check-config`, `loki -verify-config`.
+
+**End-to-end tests** on the test VM, each one checked in Discord and on the *Alerts* dashboard:
+
+| # | Action | Expected | Observed |
+|---|---|---|---|
+| 1 | `send-test-alert.sh` (synthetic alert sent to the Alertmanager API) | message, then "resolved" | ℹ️ *DiscordTest* at 09:44, ✅ resolved at the next 5-minute group window. `alertmanager_notifications_total{integration="discord"}` 1, all 13 failure counters at 0 |
+| 2 | `demo/bruteforce.sh 20`, 20 wrong passwords (401 × 20) | warning from the app metrics | ⚠️ **BruteForceSuspected** at 08:51 UTC, ✅ resolved once the failures left the 5-minute window |
+| 3 | `demo/bruteforce.sh 80 burst`: 12 × 401, **68 × 429** | log-based alert for what Nginx blocked | ⚠️ **LoginRateLimitTriggered** (Loki ruler, *68 requests rate-limited*) at 08:52 UTC, ✅ resolved |
+| 4 | `docker compose -p webmail stop greenmail` for 3 minutes | critical alert after `for: 2m` | 🚨 **WebmailNotReady** (critical route, 10 s group wait) at 09:55 UTC, ✅ resolved about 2 minutes after `start greenmail` |
+| 5 | Same stop/start pasted in one go (a few seconds of downtime) | **no** alert | nothing sent: `for: 2m` absorbed the blip, as designed |
+
+What test 3 shows: the Nginx rate limit blocked 85 % of the burst, so the app counted only 32 failures in 5 minutes, below the 50 needed for **BruteForceAttack**. The two alerts are complementary: the app metrics see the attempts that got through, and the Nginx logs see the ones that were blocked.
+
+Throughout, the *Alerts* dashboard showed the Watchdog **ALIVE**, Discord failures at **0**, and every firing alert as a red region on all dashboards.
