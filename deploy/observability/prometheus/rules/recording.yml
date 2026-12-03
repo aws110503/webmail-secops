@@ -1,0 +1,45 @@
+# Recording rules: pre-computed series used by the alerts (and fast to graph).
+# Naming convention: level:metric:operation (https://prometheus.io/docs/practices/rules/)
+groups:
+  - name: webmail-recording
+    interval: 15s
+    rules:
+      - record: webmail:http_requests:rate5m
+        expr: sum(rate(webmail_http_requests_total[5m]))
+
+      - record: webmail:http_errors5xx:ratio_rate5m
+        expr: |
+          sum(rate(webmail_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(webmail_http_requests_total[5m])), 1e-9)
+
+      - record: webmail:http_latency:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(webmail_http_request_duration_seconds_bucket[5m])))
+
+      - record: webmail:imap_latency:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(webmail_mail_backend_duration_seconds_bucket[5m])))
+
+      - record: webmail:logins_failed:increase5m
+        expr: sum(increase(webmail_logins_total{result="failure"}[5m]))
+
+      - record: instance:node_cpu_busy:ratio_rate5m
+        expr: 1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))
+
+  # Baselines for anomaly detection: how far is "now" from normal?
+  #   z-score = (value - mean) / standard deviation
+  # The baseline is the hour that ENDED 15 minutes ago ("offset 15m"): otherwise a
+  # sustained change quickly becomes part of its own baseline and the z-score
+  # falls back under 3 before the alert's "for" duration is over. With weeks of
+  # history, "offset 1w" would also capture the weekly rhythm of real users.
+  # clamp_min: a perfectly flat baseline (stddev 0) must not divide by zero.
+  - name: webmail-baselines
+    interval: 1m
+    rules:
+      - record: webmail:http_requests:rate5m_zscore1h
+        expr: |
+          (webmail:http_requests:rate5m - avg_over_time(webmail:http_requests:rate5m[1h] offset 15m))
+          / clamp_min(stddev_over_time(webmail:http_requests:rate5m[1h] offset 15m), 0.05)
+
+      - record: webmail:http_latency:p95_5m_zscore1h
+        expr: |
+          (webmail:http_latency:p95_5m - avg_over_time(webmail:http_latency:p95_5m[1h] offset 15m))
+          / clamp_min(stddev_over_time(webmail:http_latency:p95_5m[1h] offset 15m), 0.01)

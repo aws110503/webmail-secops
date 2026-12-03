@@ -8,3 +8,4 @@ coverage.xml
 .env
 reports/
 deploy/webmail/nginx/certs/
+deploy/observability/alertmanager/secrets/

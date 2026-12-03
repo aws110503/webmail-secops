@@ -6,6 +6,14 @@ title = "webmail-secops"
 [extend]
 useDefault = true
 
+# Step 9: the Discord webhook URL is a credential (anyone holding it can post).
+[[rules]]
+id = "discord-webhook-url"
+description = "Discord webhook URL"
+regex = '''https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}'''
+keywords = ["discord.com/api/webhooks", "discordapp.com/api/webhooks"]
+tags = ["webhook", "notification"]
+
 [[allowlists]]
 description = "Documented placeholders and test-only values"
 regexes = [

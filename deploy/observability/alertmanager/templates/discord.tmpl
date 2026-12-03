@@ -1,0 +1,15 @@
+{{/* Discord message layout. Alertmanager colours the embed itself (red = firing, green = resolved). */}}
+
+{{ define "webmail.discord.title" -}}
+{{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "critical" }}🚨{{ else if eq .CommonLabels.severity "warning" }}⚠️{{ else }}ℹ️{{ end }}{{ else }}✅{{ end }} {{ .CommonLabels.alertname }}{{ if eq .Status "firing" }} ×{{ len .Alerts.Firing }}{{ else }} resolved{{ end }} · {{ .CommonLabels.severity }} · {{ .CommonLabels.environment }}
+{{- end }}
+
+{{ define "webmail.discord.message" -}}
+{{ range .Alerts -}}
+{{ if eq .Status "firing" }}🔴{{ else }}🟢{{ end }} **{{ .Annotations.summary }}**
+{{ if eq .Status "firing" }}{{ .Annotations.description }}
+{{ end }}{{ if .Labels.component }}`{{ .Labels.component }}`{{ end }}{{ if .Labels.container_label_com_docker_compose_service }} · service `{{ .Labels.container_label_com_docker_compose_service }}`{{ end }}{{ if .Labels.job }} · job `{{ .Labels.job }}`{{ end }} · since {{ .StartsAt.Local.Format "15:04 MST" }}{{ if .Annotations.runbook }} · runbook: {{ .Annotations.runbook }}{{ end }}
+
+{{ end -}}
+Grafana: http://localhost:3000 · Alertmanager: http://localhost:9093
+{{- end }}

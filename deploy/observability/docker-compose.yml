@@ -12,6 +12,7 @@
 #   Prometheus  http://localhost:9090
 #   Alloy UI    http://localhost:12345
 #   Pushgateway http://localhost:9091   (pipeline results)
+#   Alertmanager http://localhost:9093  (alerts, silences; notifies Discord)
 #   (all bound to 127.0.0.1: not reachable from other machines)
 #
 # Data flow:
@@ -44,6 +45,19 @@ services:
       - prometheus-data:/prometheus
     ports: ["127.0.0.1:9090:9090"]
 
+  # Groups, routes and silences alerts from Prometheus and Loki, notifies Discord (Step 9)
+  alertmanager:
+    <<: *common
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.external-url=http://localhost:9093
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro      # config, templates, secrets/ (git-ignored)
+      - alertmanager-data:/alertmanager          # silences and notification log survive restarts
+    ports: ["127.0.0.1:9093:9093"]
+
   # Receives results pushed by the CI/CD pipeline (security gate, DAST, deployments)
   pushgateway:
     <<: *common
@@ -57,6 +71,7 @@ services:
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./loki/rules:/etc/loki/rules:ro          # log-based alerts (Step 9)
       - loki-data:/loki
 
   # Tempo 2.10 images have no shell: a busybox init container fixes volume ownership
@@ -158,6 +173,7 @@ networks:
 
 volumes:
   prometheus-data: {}
+  alertmanager-data: {}
   loki-data: {}
   tempo-data: {}
   alloy-data: {}

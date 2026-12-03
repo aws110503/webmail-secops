@@ -1,0 +1,24 @@
+# Log-based alerts, evaluated by the Loki ruler (tenant "fake" = auth disabled).
+# Some attacks never reach the app, so they never show up in its metrics: Nginx
+# answers them itself (429 rate limit, 421 unknown host). Only the logs see them.
+groups:
+  - name: webmail-security-logs
+    interval: 1m
+    rules:
+      - alert: LoginRateLimitTriggered
+        expr: sum(count_over_time({service="nginx"} |= `"status":429` [5m])) > 20
+        for: 1m
+        labels: { severity: warning, component: security, environment: test }
+        annotations:
+          summary: "Nginx rate-limited {{ $value }} requests in 5 minutes"
+          description: "The brute-force protection on POST /login is rejecting requests (HTTP 429). Someone is hammering the login form faster than LOGIN_RATE_LIMIT allows."
+          runbook: "docs/09-alerting.md#loginratelimittriggered"
+
+      - alert: HostHeaderScan
+        expr: sum(count_over_time({service="nginx"} |= `"status":421` [5m])) > 20
+        for: 1m
+        labels: { severity: info, component: security, environment: test }
+        annotations:
+          summary: "{{ $value }} requests for unknown host names in 5 minutes"
+          description: "Requests with a Host header outside the allow-list (HTTP 421): usually an Internet-wide scanner probing by IP address."
+          runbook: "docs/09-alerting.md#hostheaderscan"

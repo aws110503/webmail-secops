@@ -54,6 +54,10 @@ env:
   TRIVY_IMAGE: "aquasec/trivy:0.72.0"
   ZAP_IMAGE: "ghcr.io/zaproxy/zaproxy:2.17.0"
   GITLEAKS_IMAGE: "zricethezav/gitleaks:v8.30.1"
+  # same versions as deploy/observability/docker-compose.yml
+  PROMETHEUS_IMAGE: "prom/prometheus:v3.13.5"
+  ALERTMANAGER_IMAGE: "prom/alertmanager:v0.35.1"
+  LOKI_IMAGE: "grafana/loki:3.7.4"
 
 jobs:
   # ========================================================================= tests
@@ -238,6 +242,39 @@ jobs:
           name: reports-secrets
           path: reports/
           retention-days: 30
+
+  # ========================================================================= monitoring config
+  monitoring:
+    name: Monitoring config (promtool, amtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Prometheus config and rules (promtool check)
+        run: |
+          docker run --rm -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+            --entrypoint promtool "$PROMETHEUS_IMAGE" check config /etc/prometheus/prometheus.yml
+      - name: Alerting rules unit tests (promtool test rules)
+        run: |
+          docker run --rm -v "$PWD/deploy/observability/prometheus:/etc/prometheus:ro" \
+            -w /etc/prometheus/tests --entrypoint promtool "$PROMETHEUS_IMAGE" \
+            test rules alerts_test.yml
+      - name: Alertmanager config and templates (amtool)
+        run: |
+          # the real webhook URL is a local secret: a placeholder is enough to validate
+          mkdir -p deploy/observability/alertmanager/secrets
+          printf 'https://discord.com/api/webhooks/0/ci-placeholder' \
+            > deploy/observability/alertmanager/secrets/discord_webhook_url
+          docker run --rm -v "$PWD/deploy/observability/alertmanager:/etc/alertmanager:ro" \
+            --entrypoint amtool "$ALERTMANAGER_IMAGE" check-config /etc/alertmanager/alertmanager.yml
+      - name: Loki config, ruler included (loki -verify-config)
+        run: |
+          docker run --rm -v "$PWD/deploy/observability/loki:/etc/loki:ro" \
+            "$LOKI_IMAGE" -config.file=/etc/loki/loki.yml -verify-config
 
   # ========================================================================= image
   image:

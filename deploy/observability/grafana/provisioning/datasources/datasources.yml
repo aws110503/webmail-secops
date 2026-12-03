@@ -44,3 +44,13 @@ datasources:
         enabled: true
       search:
         hide: false
+
+  # Alerts and silences from Alertmanager, visible in Grafana > Alerting
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

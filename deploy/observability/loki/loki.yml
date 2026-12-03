@@ -13,7 +13,6 @@ common:
   storage:
     filesystem:
       chunks_directory: /loki/chunks
-      rules_directory: /loki/rules
   ring:
     kvstore:
       store: inmemory
@@ -39,6 +38,19 @@ compactor:
   working_directory: /loki/compactor
   retention_enabled: true
   delete_request_store: filesystem
+
+# Log-based alerting (Step 9): rules in loki/rules/<tenant>/*.yml, sent to Alertmanager
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /etc/loki/rules
+  rule_path: /loki/ruler-scratch
+  alertmanager_url: http://alertmanager:9093
+  enable_api: true
+  ring:
+    kvstore:
+      store: inmemory
 
 pattern_ingester:
   enabled: true                     # powers "Patterns" in Grafana Logs Drilldown
