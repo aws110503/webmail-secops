@@ -87,7 +87,7 @@ services:
 
   greenmail:
     <<: *hardening
-    image: greenmail/standalone:2.1.8
+    image: greenmail/standalone:2.1.15
     environment:
       GREENMAIL_OPTS: >-
         -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
@@ -111,7 +111,7 @@ services:
 
   postgres:
     <<: *hardening
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_DB: webmail
       POSTGRES_USER: webmail
