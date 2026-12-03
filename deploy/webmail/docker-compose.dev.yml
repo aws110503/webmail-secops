@@ -16,7 +16,7 @@ services:
       - "3025:3025"   # SMTP
       - "3143:3143"   # IMAP
   postgres:
-    image: postgres:19-alpine
+    image: postgres:17-alpine
     environment:
       POSTGRES_DB: webmail
       POSTGRES_USER: webmail

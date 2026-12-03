@@ -11,11 +11,21 @@ updates:
     groups:
       python-deps: { patterns: ["*"] }
     open-pull-requests-limit: 5
+    ignore:
+      # opentelemetry-instrumentation-sqlalchemy does not support 2.1 yet: it would
+      # silently stop tracing DB queries (tests pass, traces lose their DB spans)
+      - dependency-name: "sqlalchemy"
+        versions: [">=2.1"]
 
   - package-ecosystem: docker          # base image in the Dockerfile
     directory: /
     schedule: { interval: weekly, day: monday }
     cooldown: { default-days: 7 }
+    ignore:
+      # the builder MUST match the distroless runtime's Python (3.13): wheels are
+      # compiled for that version. Both move together, by hand.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: docker-compose  # images pinned in the compose files
     directories: ["/deploy/webmail", "/deploy/observability"]
@@ -23,6 +33,16 @@ updates:
     cooldown: { default-days: 7 }
     groups:
       compose-images: { patterns: ["*"] }
+    ignore:
+      # major versions need a migration or a config review: planned by hand, not weekly
+      - dependency-name: "postgres"          # a new major cannot read the old data directory
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "grafana/grafana"   # 13.x: dashboards/provisioning to re-test
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "grafana/tempo"     # 3.x: new architecture and config format
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "prom/prometheus"   # stay on the 3.13 LTS line
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /
