@@ -21,7 +21,7 @@ See [`docs/01-architecture.md`](docs/01-architecture.md).
 | 7 | CD to test (self-hosted runner), authenticated ZAP DAST, rollback, security dashboard | ✅ |
 | 8 | k6 load tests + performance/UX dashboards ([docs](docs/08-load-testing.md)) | ✅ |
 | 9 | Alerting, anomaly detection, Discord notifications ([docs](docs/09-alerting.md)) | ✅ |
-| 10 | Demo scripts, final documentation, presentation | ⏳ |
+| 10 | Demo scripts, final documentation, presentation ([demo](docs/10-demo.md)) | 🚧 |
 
 ## Prerequisites
 
