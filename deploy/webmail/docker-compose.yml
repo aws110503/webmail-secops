@@ -102,6 +102,12 @@ services:
       retries: 6
       start_period: 20s
     networks: [backend]
+    deploy:
+      resources:
+        # Step 8 breakpoint: without a limit, the test mail server took 3.8 of the 4 host
+        # cores at ~80 req/s and starved everything else, Prometheus scrapes included.
+        # Capped, it saturates on its own and the monitoring keeps working.
+        limits: { cpus: "2.0", memory: 1G }
 
   postgres:
     <<: *hardening
