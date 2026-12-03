@@ -111,7 +111,7 @@ services:
 
   postgres:
     <<: *hardening
-    image: postgres:19-alpine
+    image: postgres:17-alpine
     environment:
       POSTGRES_DB: webmail
       POSTGRES_USER: webmail
