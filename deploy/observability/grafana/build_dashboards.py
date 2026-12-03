@@ -152,7 +152,8 @@ def dashboard(uid, title, tags, panels, desc, refresh="10s", time_from="now-1h")
         "timezone": "browser", "editable": False, "graphTooltip": 1,  # shared crosshair
         "refresh": refresh, "schemaVersion": 39, "version": 1,
         "time": {"from": time_from, "to": "now"},
-        "templating": {"list": []}, "annotations": {"list": [DEPLOY_ANNOTATION]}, "links": [
+        "templating": {"list": []}, "annotations": {"list": [DEPLOY_ANNOTATION, ALERT_ANNOTATION]},
+        "links": [
             {"title": "Webmail dashboards", "type": "dashboards", "tags": ["webmail"],
              "asDropdown": True, "includeVars": False, "keepTime": True}],
         "panels": panels,
@@ -164,6 +165,14 @@ DEPLOY_ANNOTATION = {
     "name": "Deployments", "datasource": PROM, "enable": True, "iconColor": "#8AB8FF",
     "expr": "changes(webmail_deployment_timestamp_seconds[2m]) > 0", "step": "30s",
     "titleFormat": "Deployed {{version}}", "tagKeys": "version", "useValueForTime": False,
+}
+
+# Red regions on every time series while an alert is firing (Step 9)
+ALERT_ANNOTATION = {
+    "name": "Alerts", "datasource": PROM, "enable": True, "iconColor": "#F2495C",
+    "expr": 'ALERTS{alertstate="firing", alertname!~"Watchdog|LoadTestRunning"}', "step": "1m",
+    "titleFormat": "{{alertname}} ({{severity}})", "tagKeys": "severity,component",
+    "useValueForTime": False,
 }
 
 PASS_FAIL = [{"type": "value", "options": {
@@ -507,12 +516,97 @@ def loadtest():
     return d
 
 
+# --------------------------------------------------------------------------- dashboard 5
+FIRING = 'ALERTS{alertstate="firing", alertname!~"Watchdog|LoadTestRunning"}'
+
+
+def alerts_table(L, w=24, h=8):
+    return {
+        "id": L.pid(), "type": "table", "title": "Firing and pending alerts",
+        "description": "Live from Prometheus (ALERTS). Silences and notification state: "
+                       "Grafana > Alerting, or http://localhost:9093.",
+        "gridPos": L.place(w, h), "datasource": PROM,
+        "targets": [{"refId": "A", "expr": 'ALERTS{alertname!~"Watchdog|LoadTestRunning"}',
+                     "instant": True, "range": False, "format": "table"}],
+        "transformations": [{"id": "organize", "options": {
+            "excludeByName": {"Time": True, "__name__": True, "Value": True,
+                              "environment": True},
+            "indexByName": {"severity": 0, "alertname": 1, "alertstate": 2, "component": 3},
+            "renameByName": {"alertname": "Alert", "alertstate": "State",
+                             "severity": "Severity", "component": "Component"}}}],
+        "fieldConfig": {"defaults": {"custom": {"align": "auto"}}, "overrides": [
+            {"matcher": {"id": "byName", "options": "Severity"}, "properties": [
+                {"id": "mappings", "value": [{"type": "value", "options": {
+                    "critical": {"color": "red", "index": 0},
+                    "warning": {"color": "orange", "index": 1},
+                    "info": {"color": "blue", "index": 2}}}]},
+                {"id": "custom.cellOptions", "value": {"type": "color-background"}}]}]},
+        "options": {"showHeader": True, "sortBy": [{"displayName": "Severity", "desc": False}]},
+    }
+
+
+def alerts():
+    L = Layout()
+    P = [row(L, "Right now")]
+    P += [
+        stat(L, "Critical firing",
+             f'count({FIRING[:-1]}, severity="critical"}}) or vector(0)', decimals=0,
+             graph=False, th=thresholds(("green", None), ("red", 1)),
+             desc="Pages someone: the service or a security control is failing."),
+        stat(L, "Warnings firing",
+             f'count({FIRING[:-1]}, severity="warning"}}) or vector(0)', decimals=0,
+             graph=False, th=thresholds(("green", None), ("orange", 1))),
+        stat(L, "Pending", 'count(ALERTS{alertstate="pending"}) or vector(0)', decimals=0,
+             graph=False, desc="Condition true, waiting for its 'for' duration."),
+        stat(L, "Alerting pipeline", 'count(ALERTS{alertname="Watchdog", alertstate="firing"}) or vector(0)',
+             graph=False, th=thresholds(("red", None), ("green", 1)),
+             mappings=[{"type": "value", "options": {
+                 "1": {"text": "ALIVE", "color": "green", "index": 0},
+                 "0": {"text": "BROKEN", "color": "red", "index": 1}}}],
+             desc="Watchdog: an alert that always fires. If it is missing, Prometheus rule "
+                  "evaluation itself is broken."),
+        stat(L, "Discord messages (range)",
+             'sum(increase(alertmanager_notifications_total{integration="discord"}[$__range]))',
+             decimals=0, graph=False),
+        stat(L, "Discord failures (range)",
+             'sum(increase(alertmanager_notifications_failed_total{integration="discord"}[$__range]))',
+             decimals=0, graph=False, th=thresholds(("green", None), ("red", 1)),
+             desc="Wrong or revoked webhook, or no internet access."),
+        alerts_table(L),
+        ts(L, "Firing alerts by severity",
+           [(f"count by (severity) ({FIRING})", "{{severity}}")], stack=True, w=12,
+           desc="History of what fired. The same alerts appear as red regions on every dashboard."),
+        ts(L, "Anomaly detection: z-scores (baseline = the hour ending 15 min ago)",
+           [("webmail:http_requests:rate5m_zscore1h", "traffic"),
+            ("webmail:http_latency:p95_5m_zscore1h", "latency p95")],
+           w=12, min0=False, th=thresholds(("green", None), ("red", 3)), show_thresholds=True,
+           desc="How many standard deviations the current value is from normal. Above 3 "
+                "for 5 minutes (and above a minimum level) = TrafficAnomaly / LatencyAnomaly."),
+    ]
+    P.append(row(L, "The signals behind the alerts"))
+    P += [
+        ts(L, "Failed logins in the last 5 minutes", [("webmail:logins_failed:increase5m", "failed")],
+           w=6, th=thresholds(("green", None), ("orange", 10), ("red", 50)), show_thresholds=True,
+           desc="BruteForceSuspected above 10, BruteForceAttack above 50."),
+        ts(L, "5xx error ratio", [("webmail:http_errors5xx:ratio_rate5m", "5xx")], unit="percentunit",
+           w=6, th=thresholds(("green", None), ("orange", 0.01), ("red", 0.05)), show_thresholds=True),
+        ts(L, "Host CPU busy", [("instance:node_cpu_busy:ratio_rate5m", "host")], unit="percentunit",
+           w=6, th=thresholds(("green", None), ("orange", 0.9)), show_thresholds=True),
+        ts(L, "In-flight requests (36 threads)", [("sum(webmail_http_requests_in_progress)", "in flight")],
+           w=6, th=thresholds(("green", None), ("orange", 30)), show_thresholds=True),
+    ]
+    return dashboard("webmail-alerts", "Webmail - Alerts", ["webmail", "alerting"], P,
+                     "What is firing, the alerting pipeline health, and the anomaly z-scores.",
+                     time_from="now-6h")
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     for name, build in (("webmail-performance", performance),
                         ("webmail-infrastructure", infrastructure),
                         ("webmail-security", security),
-                        ("webmail-loadtest", loadtest)):
+                        ("webmail-loadtest", loadtest),
+                        ("webmail-alerts", alerts)):
         path = OUT / f"{name}.json"
         path.write_text(json.dumps(build(), indent=2) + "\n")
         print(f"wrote {path}")

@@ -1,0 +1,268 @@
+# ---------------------------------------------------------------------------
+# Alerting rules (Step 9). Every alert carries:
+#   labels      severity  critical | warning | info     (routing in Alertmanager)
+#               component app | infra | security | pipeline | monitoring | anomaly
+#   annotations summary / description (sent to Discord) and runbook (what to do)
+# Unit tests: deploy/observability/prometheus/tests/alerts_test.yml (promtool, run in CI)
+# ---------------------------------------------------------------------------
+groups:
+  # ======================================================== user-facing service (SLOs)
+  - name: webmail-slo
+    rules:
+      - alert: WebmailDown
+        expr: probe_success{probe="login_page"} == 0
+        for: 1m
+        labels: { severity: critical, component: app }
+        annotations:
+          summary: "Webmail is DOWN for users"
+          description: "The outside-in probe cannot load https://nginx/login (TLS + Nginx + app) for more than 1 minute."
+          runbook: "docs/09-alerting.md#webmaildown"
+
+      - alert: WebmailNotReady
+        expr: probe_success{probe="readiness"} == 0
+        for: 2m
+        labels: { severity: critical, component: app }
+        annotations:
+          summary: "Webmail is not ready: a dependency is failing"
+          description: "/readyz fails: PostgreSQL, IMAP or SMTP is unreachable from the app."
+          runbook: "docs/09-alerting.md#webmailnotready"
+
+      - alert: HighErrorRate
+        expr: webmail:http_errors5xx:ratio_rate5m > 0.05 and webmail:http_requests:rate5m > 0.1
+        for: 5m
+        labels: { severity: critical, component: app }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of requests fail with 5xx"
+          description: "More than 5 % of requests answer 5xx for 5 minutes. Look at the app logs (Loki: level=ERROR) and recent deployments."
+          runbook: "docs/09-alerting.md#higherrorrate"
+
+      - alert: ElevatedErrorRate
+        expr: webmail:http_errors5xx:ratio_rate5m > 0.01 and webmail:http_requests:rate5m > 0.1
+        for: 10m
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of requests fail with 5xx"
+          description: "The error budget of the 1 % SLO is being consumed."
+          runbook: "docs/09-alerting.md#higherrorrate"
+
+      - alert: HighLatencyP95
+        expr: webmail:http_latency:p95_5m > 0.5 and webmail:http_requests:rate5m > 0.1
+        for: 10m
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "p95 latency {{ $value | humanizeDuration }} (SLO 500 ms)"
+          description: "Server-side p95 above the 500 ms SLO for 10 minutes. Check IMAP latency and in-flight requests."
+          runbook: "docs/09-alerting.md#highlatencyp95"
+
+      - alert: GunicornSaturated
+        expr: sum(webmail_http_requests_in_progress) >= 30
+        for: 2m
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "{{ $value }} requests in flight (36 threads): requests are queueing"
+          description: "The thread pool is almost full: new requests wait in Gunicorn's queue, which the app's own latency cannot see (Step 8 breakpoint). Users see much more latency than the server reports."
+          runbook: "docs/09-alerting.md#gunicornsaturated"
+
+      - alert: MailBackendSlow
+        expr: webmail:imap_latency:p95_5m > 1
+        for: 5m
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "IMAP/SMTP p95 {{ $value | humanizeDuration }}"
+          description: "The mail server answers slowly. In the breakpoint test this preceded the collapse (GreenMail CPU)."
+          runbook: "docs/09-alerting.md#mailbackendslow"
+
+      - alert: MailBackendErrors
+        expr: sum(rate(webmail_mail_backend_errors_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "IMAP/SMTP errors: {{ $value | humanize }}/s"
+          description: "Mail operations fail (connection lost, timeout). Users see 'Could not load messages'."
+          runbook: "docs/09-alerting.md#mailbackendslow"
+
+      - alert: TLSCertificateExpiringSoon
+        expr: probe_ssl_earliest_cert_expiry{probe="login_page"} - time() < 14 * 86400
+        for: 1h
+        labels: { severity: warning, component: app }
+        annotations:
+          summary: "TLS certificate expires in {{ $value | humanizeDuration }}"
+          description: "Renew it: deploy/webmail/nginx/gen-cert.sh --force (test env), then restart nginx."
+          runbook: "docs/09-alerting.md#tlscertificateexpiringsoon"
+
+  # ======================================================== host and containers
+  - name: webmail-infra
+    rules:
+      - alert: HostHighCpu
+        expr: instance:node_cpu_busy:ratio_rate5m > 0.9
+        for: 5m
+        labels: { severity: warning, component: infra }
+        annotations:
+          summary: "Host CPU at {{ $value | humanizePercentage }}"
+          description: "The VM is saturated: every container slows down, monitoring scrapes may fail (Step 8: GreenMail took 3.8 of 4 cores)."
+          runbook: "docs/09-alerting.md#hosthighcpu"
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 5m
+        labels: { severity: warning, component: infra }
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of host memory available"
+          description: "Risk of OOM kills. See 'Memory by service' in the Infrastructure dashboard."
+          runbook: "docs/09-alerting.md#hostmemorylow"
+
+      - alert: DiskWillFillIn24h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs"}[6h], 24 * 3600) < 0
+          and node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs"} / node_filesystem_size_bytes < 0.4
+        for: 30m
+        labels: { severity: warning, component: infra }
+        annotations:
+          summary: "{{ $labels.mountpoint }} will be full within 24 h at the current rate"
+          description: "Linear forecast over the last 6 hours (predict_linear). Usual suspects: Docker images, Loki/Prometheus data."
+          runbook: "docs/09-alerting.md#diskwillfillin24h"
+
+      - alert: ContainerCpuThrottled
+        expr: |
+          sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_project="webmail"}[5m]))
+          / sum by (container_label_com_docker_compose_service) (container_spec_cpu_quota{container_label_com_docker_compose_project="webmail"} / container_spec_cpu_period{container_label_com_docker_compose_project="webmail"})
+          > 0.9
+        for: 5m
+        labels: { severity: warning, component: infra }
+        annotations:
+          summary: "{{ $labels.container_label_com_docker_compose_service }} uses {{ $value | humanizePercentage }} of its CPU limit"
+          description: "The container is throttled by its CPU limit: its latency grows."
+          runbook: "docs/09-alerting.md#containercputhrottled"
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          sum by (container_label_com_docker_compose_service) (container_memory_working_set_bytes{container_label_com_docker_compose_project="webmail"})
+          / sum by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_project="webmail"} > 0)
+          > 0.9
+        for: 5m
+        labels: { severity: warning, component: infra }
+        annotations:
+          summary: "{{ $labels.container_label_com_docker_compose_service }} at {{ $value | humanizePercentage }} of its memory limit"
+          description: "Above 100 % the kernel kills the container (OOM)."
+          runbook: "docs/09-alerting.md#containermemorynearlimit"
+
+      - alert: ContainerOOMKilled
+        expr: sum by (container_label_com_docker_compose_service) (increase(container_oom_events_total{container_label_com_docker_compose_project="webmail"}[10m])) > 0
+        labels: { severity: critical, component: infra }
+        annotations:
+          summary: "{{ $labels.container_label_com_docker_compose_service }} was killed: out of memory"
+          description: "The container exceeded its memory limit and was restarted by Docker."
+          runbook: "docs/09-alerting.md#containermemorynearlimit"
+
+  # ======================================================== security signals
+  - name: webmail-security
+    rules:
+      - alert: BruteForceSuspected
+        expr: webmail:logins_failed:increase5m > 10
+        for: 1m
+        labels: { severity: warning, component: security }
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} failed logins in 5 minutes"
+          description: "Possible password guessing. Nginx limits POST /login per IP (429). Check the source IPs in Loki: {service=\"nginx\"} |= \"/login\"."
+          runbook: "docs/09-alerting.md#bruteforcesuspected"
+
+      - alert: BruteForceAttack
+        expr: webmail:logins_failed:increase5m > 50
+        for: 1m
+        labels: { severity: critical, component: security }
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} failed logins in 5 minutes"
+          description: "Sustained password guessing. Consider blocking the source IP and tightening LOGIN_RATE_LIMIT."
+          runbook: "docs/09-alerting.md#bruteforcesuspected"
+
+      - alert: RiskExceptionExpiringSoon
+        expr: webmail_security_exception_days_left{job="security_gate"} < 7
+        labels: { severity: info, component: security }
+        annotations:
+          summary: "Risk exception {{ $labels.id }} expires in {{ $value }} days"
+          description: "After expiry the finding blocks the pipeline again. Fix it, or renew the exception with a fresh justification (security/exceptions.yml)."
+          runbook: "docs/09-alerting.md#riskexceptionexpiringsoon"
+
+  # ======================================================== CI/CD (pushed by the pipeline)
+  - name: webmail-pipeline
+    rules:
+      - alert: SecurityGateBlocked
+        expr: webmail_security_gate_passed{job="security_gate"} == 0
+        labels: { severity: warning, component: pipeline }
+        annotations:
+          summary: "The security gate blocked the last pipeline run"
+          description: "A blocking finding (SAST, SCA, secret or image CVE) stopped the release. See the run summary on GitHub."
+          runbook: "docs/09-alerting.md#securitygateblocked"
+
+      - alert: ReleaseRolledBack
+        expr: webmail_security_gate_passed{job="dast"} == 0 or webmail_load_gate_passed{job="load_gate"} == 0
+        labels: { severity: warning, component: pipeline }
+        annotations:
+          summary: "A release was rolled back by the {{ $labels.job }} gate"
+          description: "DAST (ZAP) or the k6 load gate (SLOs) blocked the candidate image: the previous good release was redeployed."
+          runbook: "docs/09-alerting.md#releaserolledback"
+
+  # ======================================================== anomaly detection
+  - name: webmail-anomaly
+    rules:
+      - alert: TrafficAnomaly
+        expr: abs(webmail:http_requests:rate5m_zscore1h) > 3 and webmail:http_requests:rate5m > 1
+        for: 5m
+        labels: { severity: warning, component: anomaly }
+        annotations:
+          summary: "Unusual traffic: more than 3 standard deviations from its baseline"
+          description: "The request rate is far from its 1-hour baseline (z-score > 3) without crossing any fixed threshold: a crawler, an attack, or a client stuck in a retry loop. Graph webmail:http_requests:rate5m_zscore1h in Grafana."
+          runbook: "docs/09-alerting.md#trafficanomaly"
+
+      - alert: LatencyAnomaly
+        expr: webmail:http_latency:p95_5m_zscore1h > 3 and webmail:http_latency:p95_5m > 0.3
+        for: 5m
+        labels: { severity: warning, component: anomaly }
+        annotations:
+          summary: "Unusual latency: p95 more than 3 standard deviations above its baseline"
+          description: "Latency is drifting away from its baseline before reaching the SLO threshold: an early warning. Graph webmail:http_latency:p95_5m_zscore1h in Grafana."
+          runbook: "docs/09-alerting.md#latencyanomaly"
+
+      # Not sent anywhere: it only silences the anomaly alerts while k6 runs
+      # (a load test IS a traffic anomaly, on purpose). See inhibit_rules.
+      - alert: LoadTestRunning
+        expr: max(k6_vus) > 0
+        labels: { severity: info, component: loadtest }
+        annotations:
+          summary: "k6 load test in progress: anomaly alerts are inhibited"
+
+  # ======================================================== the monitoring itself
+  - name: webmail-meta
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }} ({{ $labels.instance }})"
+          description: "No metrics from this target: dashboards and alerts that depend on it are blind (Step 8: scrapes failed when the host CPU hit 99 %)."
+          runbook: "docs/09-alerting.md#targetdown"
+
+      - alert: AlertingRulesFailing
+        expr: sum(increase(prometheus_rule_evaluation_failures_total[5m])) > 0
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Some alerting/recording rules fail to evaluate"
+          description: "Check Prometheus > Status > Rule health."
+          runbook: "docs/09-alerting.md#targetdown"
+
+      - alert: DiscordNotificationsFailing
+        expr: sum(increase(alertmanager_notifications_failed_total{integration="discord"}[15m])) > 0
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Alertmanager cannot deliver to Discord"
+          description: "Wrong or revoked webhook URL, or no internet. Alerts are still visible in Grafana and at http://localhost:9093."
+          runbook: "docs/09-alerting.md#discordnotificationsfailing"
+
+      # Dead man's switch: always firing. If it disappears from Alertmanager,
+      # the alerting pipeline itself is broken. Routed to a null receiver.
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none, component: monitoring }
+        annotations:
+          summary: "Alerting pipeline heartbeat (always firing)"

@@ -1,0 +1,57 @@
+# ---------------------------------------------------------------------------
+# Alertmanager (Step 9): grouping, routing, inhibition, Discord notifications.
+#
+# The Discord webhook URL is a SECRET (anyone holding it can post in your channel):
+# it lives in alertmanager/secrets/discord_webhook_url, which is git-ignored and
+# mounted read-only. It is read when a notification is sent, so a missing file only
+# breaks delivery (the DiscordNotificationsFailing alert stays visible in Grafana).
+# ---------------------------------------------------------------------------
+global:
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+route:
+  receiver: discord
+  # one Discord message per alert name and severity, not one per series
+  group_by: [alertname, severity]
+  group_wait: 30s          # wait for related alerts before the first message
+  group_interval: 5m       # then at most one update per group every 5 minutes
+  repeat_interval: 4h      # remind if still firing
+  routes:
+    # heartbeat and helper alerts: never notified
+    - matchers: ['alertname=~"Watchdog|LoadTestRunning"']
+      receiver: "null"
+    - matchers: ['severity="critical"']
+      receiver: discord
+      group_wait: 10s
+      repeat_interval: 1h
+    - matchers: ['severity=~"warning|info"']
+      receiver: discord
+
+inhibit_rules:
+  # The service is down: its latency, error-rate and readiness alerts add nothing.
+  - source_matchers: ['alertname="WebmailDown"']
+    target_matchers: ['component="app"', 'alertname!="WebmailDown"']
+    equal: [environment]
+  # A k6 load test is a traffic anomaly on purpose.
+  - source_matchers: ['alertname="LoadTestRunning"']
+    target_matchers: ['component="anomaly"']
+    equal: [environment]
+  # Critical and warning variants of the same signal: only the critical one.
+  - source_matchers: ['alertname="HighErrorRate"']
+    target_matchers: ['alertname="ElevatedErrorRate"']
+    equal: [environment]
+  - source_matchers: ['alertname="BruteForceAttack"']
+    target_matchers: ['alertname="BruteForceSuspected"']
+    equal: [environment]
+
+receivers:
+  - name: "null"
+  - name: discord
+    discord_configs:
+      - webhook_url_file: /etc/alertmanager/secrets/discord_webhook_url
+        send_resolved: true
+        title: '{{ template "webmail.discord.title" . }}'
+        message: '{{ template "webmail.discord.message" . }}'

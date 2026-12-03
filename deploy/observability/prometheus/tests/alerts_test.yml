@@ -1,0 +1,138 @@
+# Unit tests for the alerting rules: synthetic time series in, expected alerts out.
+# Run (CI does it on every push):
+#   docker run --rm -v "$PWD/deploy/observability/prometheus:/p" -w /p/tests \
+#     --entrypoint promtool prom/prometheus:v3.13.5 test rules alerts_test.yml
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # ---------------------------------------------------------------- outside-in probe
+  - name: WebmailDown fires after 1 minute of failed probes, not before
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-http", instance="https://nginx/login", probe="login_page"}'
+        values: "1 1 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 2m30s        # failing for 30 s: still pending
+        alertname: WebmailDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WebmailDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: app
+              job: blackbox-http
+              instance: https://nginx/login
+              probe: login_page
+            exp_annotations:
+              summary: "Webmail is DOWN for users"
+              description: "The outside-in probe cannot load https://nginx/login (TLS + Nginx + app) for more than 1 minute."
+              runbook: "docs/09-alerting.md#webmaildown"
+
+  # ---------------------------------------------------------------- brute force
+  - name: 15 failed logins in 5 minutes is a warning, not yet an attack
+    interval: 1m
+    input_series:
+      - series: 'webmail_logins_total{result="failure"}'
+        values: "0+3x15"          # 3 failures per minute
+      - series: 'webmail_logins_total{result="success"}'
+        values: "0+1x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BruteForceSuspected
+        exp_alerts:
+          - exp_labels: { severity: warning, component: security }
+            exp_annotations:
+              summary: "15 failed logins in 5 minutes"
+              description: "Possible password guessing. Nginx limits POST /login per IP (429). Check the source IPs in Loki: {service=\"nginx\"} |= \"/login\"."
+              runbook: "docs/09-alerting.md#bruteforcesuspected"
+      - eval_time: 10m
+        alertname: BruteForceAttack
+        exp_alerts: []
+
+  - name: Successful logins alone never trigger the brute-force alert
+    interval: 1m
+    input_series:
+      - series: 'webmail_logins_total{result="success"}'
+        values: "0+50x15"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BruteForceSuspected
+        exp_alerts: []
+
+  # ---------------------------------------------------------------- error rate
+  - name: 1 request in 7 failing for 5 minutes is critical
+    interval: 1m
+    input_series:
+      - series: 'webmail_http_requests_total{method="GET", endpoint="mail.folder", status="200"}'
+        values: "0+60x20"
+      - series: 'webmail_http_requests_total{method="GET", endpoint="mail.folder", status="500"}'
+        values: "0+10x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, component: app }
+            exp_annotations:
+              summary: "14.29% of requests fail with 5xx"
+              description: "More than 5 % of requests answer 5xx for 5 minutes. Look at the app logs (Loki: level=ERROR) and recent deployments."
+              runbook: "docs/09-alerting.md#higherrorrate"
+
+  - name: No traffic means no error-rate alert (no division by zero)
+    interval: 1m
+    input_series:
+      - series: 'webmail_http_requests_total{method="GET", endpoint="mail.folder", status="500"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts: []
+
+  # ---------------------------------------------------------------- host
+  - name: Host CPU at 95 % for 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{cpu="0", mode="idle"}'
+        values: "0+3x20"          # idle 3 s per minute = 95 % busy
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HostHighCpu
+        exp_alerts:
+          - exp_labels: { severity: warning, component: infra }
+            exp_annotations:
+              summary: "Host CPU at 95%"
+              description: "The VM is saturated: every container slows down, monitoring scrapes may fail (Step 8: GreenMail took 3.8 of 4 cores)."
+              runbook: "docs/09-alerting.md#hosthighcpu"
+
+  # ---------------------------------------------------------------- anomaly detection
+  - name: Traffic jumping from 1 to 10 req/s is an anomaly; a steady 1 req/s is not
+    interval: 1m
+    input_series:
+      - series: 'webmail_http_requests_total{method="GET", endpoint="mail.folder", status="200"}'
+        values: "0+60x90 5460+600x30"     # 1 req/s for 90 min, then 10 req/s
+    alert_rule_test:
+      - eval_time: 85m
+        alertname: TrafficAnomaly
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: TrafficAnomaly
+        exp_alerts:
+          - exp_labels: { severity: warning, component: anomaly }
+            exp_annotations:
+              summary: "Unusual traffic: more than 3 standard deviations from its baseline"
+              description: "The request rate is far from its 1-hour baseline (z-score > 3) without crossing any fixed threshold: a crawler, an attack, or a client stuck in a retry loop. Graph webmail:http_requests:rate5m_zscore1h in Grafana."
+              runbook: "docs/09-alerting.md#trafficanomaly"
+
+  # ---------------------------------------------------------------- dead man's switch
+  - name: Watchdog is always firing
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none, component: monitoring }
+            exp_annotations:
+              summary: "Alerting pipeline heartbeat (always firing)"

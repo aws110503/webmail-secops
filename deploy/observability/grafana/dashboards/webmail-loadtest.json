@@ -55,6 +55,20 @@
         "titleFormat": "Deployed {{version}}",
         "tagKeys": "version",
         "useValueForTime": false
+      },
+      {
+        "name": "Alerts",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "enable": true,
+        "iconColor": "#F2495C",
+        "expr": "ALERTS{alertstate=\"firing\", alertname!~\"Watchdog|LoadTestRunning\"}",
+        "step": "1m",
+        "titleFormat": "{{alertname}} ({{severity}})",
+        "tagKeys": "severity,component",
+        "useValueForTime": false
       }
     ]
   },
