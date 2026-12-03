@@ -33,7 +33,7 @@ services:
   # ------------------------------------------------------------- storage
   prometheus:
     <<: *common
-    image: prom/prometheus:v3.13.6          # LTS line (3.13.x): patch updates only
+    image: prom/prometheus:v3.13.5          # LTS line (3.13.x): patch updates only
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
