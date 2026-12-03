@@ -2,6 +2,10 @@
 {% block title %}Contacts · Webmail{% endblock %}
 {% block content %}
 <h2>Contacts</h2>
+<form class="card inline" method="get" role="search">
+  <input name="q" value="{{ q or '' }}" placeholder="Search contacts" aria-label="Search contacts">
+  <button class="btn">Search</button>
+</form>
 <form class="card inline" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input name="name" placeholder="Name" required aria-label="Name">

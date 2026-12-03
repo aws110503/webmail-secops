@@ -194,7 +194,9 @@ def contacts():
             db.add_contact(g.username, name, email_addr)
             flash("Contact saved.", "info")
         return redirect(url_for("contacts.contacts"))
-    return render_template("contacts.html", contacts=db.list_contacts(g.username))
+    q = request.args.get("q", "").strip()[:100]
+    found = db.search_contacts(g.username, q) if q else db.list_contacts(g.username)
+    return render_template("contacts.html", contacts=found, q=q)
 
 
 @contacts_bp.route("/<int:contact_id>/delete", methods=["POST"])

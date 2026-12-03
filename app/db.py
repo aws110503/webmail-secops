@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select, text
+from sqlalchemy import create_engine, DateTime, func, Integer, or_, select, String, text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -61,6 +61,14 @@ class Database:
     def list_contacts(self, owner: str) -> list[Contact]:
         with self.Session() as s:
             return list(s.scalars(select(Contact).where(Contact.owner == owner)
+                                  .order_by(Contact.name)))
+
+    def search_contacts(self, owner: str, q: str) -> list[Contact]:
+        """Contacts whose name or email contains q."""
+        with self.Session() as s:
+            rows = s.execute(text(f"SELECT id FROM contacts WHERE owner = '{owner}' AND (lower(name) LIKE '%{q.lower()}%' OR lower(email) LIKE '%{q.lower()}%')"))
+            ids = [r[0] for r in rows]
+            return list(s.scalars(select(Contact).where(Contact.id.in_(ids))
                                   .order_by(Contact.name)))
 
     def add_contact(self, owner: str, name: str, email: str) -> None:
