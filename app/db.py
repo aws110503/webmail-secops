@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select, text
+from sqlalchemy import create_engine, DateTime, func, Integer, or_, select, String, text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -62,6 +62,21 @@ class Database:
         with self.Session() as s:
             return list(s.scalars(select(Contact).where(Contact.owner == owner)
                                   .order_by(Contact.name)))
+
+    def search_contacts(self, owner: str, q: str) -> list[Contact]:
+        """Contacts whose name or email contains q.
+
+        The search text only ever travels as a BOUND PARAMETER: the database
+        receives it as data, never as SQL (the f-string version was a SQL injection).
+        """
+        pattern = "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self.Session() as s:
+            return list(s.scalars(
+                select(Contact)
+                .where(Contact.owner == owner,
+                       or_(func.lower(Contact.name).like(pattern, escape="\\"),
+                           func.lower(Contact.email).like(pattern, escape="\\")))
+                .order_by(Contact.name)))
 
     def add_contact(self, owner: str, name: str, email: str) -> None:
         with self.Session.begin() as s:
