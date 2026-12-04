@@ -47,7 +47,11 @@ case "$MODE" in
     "$PY" demo/demo_patch.py fixed
     run_tests
     git add -A
-    git commit -q -m "fix: contact search uses bound parameters (SQL injection, CWE-89)"
+    if git diff --cached --quiet; then
+      echo "==> Already fixed on this branch (nothing new to commit)."
+    else
+      git commit -q -m "fix: contact search uses bound parameters (SQL injection, CWE-89)"
+    fi
     git push -q
     echo
     echo "==> Pushed. The same pull request re-runs: expect Security gate ✅ and Tests ✅."
