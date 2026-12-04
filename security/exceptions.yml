@@ -31,7 +31,7 @@ exceptions:
     expires: 2027-01-01
 
   - id: EXC-2026-002
-    match: "trivy-image:CVE-2026-107494:libssl3t64@3.5.5-1~deb13u1*"
+    match: "trivy-image:CVE-2026-107494:libssl3t64@3.5.9-1~deb13u1*"
     reason: &libssl >-
       Published while the Step 10 demo PR was open (the gate passed the day before).
       Debian 13 already ships a fixed libssl3t64, but the distroless base image
@@ -47,7 +47,7 @@ exceptions:
     expires: 2026-12-18
 
   - id: EXC-2026-003
-    match: "trivy-image:CVE-2026-124709:libssl3t64@3.5.5-1~deb13u1*"
+    match: "trivy-image:CVE-2026-124709:libssl3t64@3.5.9-1~deb13u1*"
     reason: *libssl
     owner: aws110503
     created: 2026-12-04
