@@ -30,6 +30,29 @@ exceptions:
     created: 2026-12-02
     expires: 2027-01-01
 
+  - id: EXC-2026-002
+    match: "trivy-image:CVE-2026-107494:libssl3t64@3.5.9-1~deb13u1*"
+    reason: &libssl >-
+      Published while the Step 10 demo PR was open (the gate passed the day before).
+      Debian 13 already ships a fixed libssl3t64, but the distroless base image
+      (gcr.io/distroless/python3-debian13) has not been rebuilt with it yet, and a
+      distroless image cannot be patched with apt. Exposure in this container is low:
+      the app neither terminates nor initiates TLS (Nginx terminates TLS; IMAP, SMTP,
+      PostgreSQL and OTLP are plain connections inside the internal Docker networks),
+      and the cryptography package bundles its own OpenSSL. Scoped to this exact
+      package version: a rebuilt base image no longer matches, and the gate then
+      reports the entry as stale so it can be removed. Short validity on purpose.
+    owner: aws110503
+    created: 2026-12-04
+    expires: 2026-12-18
+
+  - id: EXC-2026-003
+    match: "trivy-image:CVE-2026-124709:libssl3t64@3.5.9-1~deb13u1*"
+    reason: *libssl
+    owner: aws110503
+    created: 2026-12-04
+    expires: 2026-12-18
+
 # Example (kept as documentation):
 # exceptions:
 #   - id: EXC-2026-001
