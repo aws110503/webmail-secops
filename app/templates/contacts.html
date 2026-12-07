@@ -18,7 +18,7 @@
   <tbody>
   {% for c in contacts %}
     <tr>
-      <td>{{ c.name }}</td>
+      <td>{{ c.name|safe }}</td>
       <td><a href="{{ url_for('mail.compose', to=c.email) }}">{{ c.email }}</a></td>
       <td>
         <form method="post" action="{{ url_for('contacts.delete_contact', contact_id=c.id) }}">
