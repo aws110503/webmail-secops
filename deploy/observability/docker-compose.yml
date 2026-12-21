@@ -33,7 +33,7 @@ services:
   # ------------------------------------------------------------- storage
   prometheus:
     <<: *common
-    image: prom/prometheus:v3.13.5          # LTS line (3.13.x): patch updates only
+    image: prom/prometheus:v3.13.7          # LTS line (3.13.x): patch updates only
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -67,7 +67,7 @@ services:
 
   loki:
     <<: *common
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./loki/loki.yml:/etc/loki/loki.yml:ro
@@ -85,7 +85,7 @@ services:
 
   tempo:
     <<: *common
-    image: grafana/tempo:2.10.10
+    image: grafana/tempo:2.10.11
     command: ["-config.file=/etc/tempo/tempo.yml"]
     volumes:
       - ./tempo/tempo.yml:/etc/tempo/tempo.yml:ro
@@ -96,7 +96,7 @@ services:
   # ------------------------------------------------------------- collection
   alloy:
     <<: *common
-    image: grafana/alloy:v1.22.0
+    image: grafana/alloy:v1.22.1
     user: "0:0"   # needs the Docker socket to discover containers and read their logs
     command:
       - run
@@ -138,12 +138,12 @@ services:
 
   nginx-exporter:
     <<: *common
-    image: nginx/nginx-prometheus-exporter:1.5.0
+    image: nginx/nginx-prometheus-exporter:1.5.4
     command: ["--nginx.scrape-uri=http://nginx:8081/stub_status"]
 
   blackbox-exporter:
     <<: *common
-    image: prom/blackbox-exporter:v0.29.1
+    image: prom/blackbox-exporter:v0.30.0
     command: ["--config.file=/etc/blackbox/blackbox.yml"]
     volumes:
       - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
@@ -151,7 +151,7 @@ services:
   # ------------------------------------------------------------- visualisation
   grafana:
     <<: *common
-    image: grafana/grafana:12.4.16
+    image: grafana/grafana:12.4.17
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in deploy/observability/.env}
